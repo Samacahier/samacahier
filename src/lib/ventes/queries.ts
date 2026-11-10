@@ -58,7 +58,7 @@ export async function getVenteById(id: string): Promise<Vente | null> {
 async function syncCreanceForVente(supabase: SupabaseServerClient, vente: Vente): Promise<string | null> {
   const { data: existante } = await supabase
     .from("creances")
-    .select("id")
+    .select("id, statut")
     .eq("vente_id", vente.id)
     .maybeSingle();
 
@@ -87,6 +87,15 @@ async function syncCreanceForVente(supabase: SupabaseServerClient, vente: Vente)
     montant: vente.montant_total,
     montant_rembourse: vente.montant_encaisse ?? 0,
     vente_id: vente.id,
+    // Une créance « soldée » restait soldée quand la vente repassait en
+    // crédit/impayé : elle disparaissait des créances en cours (audit).
+    // Le statut suit désormais le reste à payer ; « en_retard » est conservé.
+    statut:
+      (vente.montant_encaisse ?? 0) >= vente.montant_total
+        ? ("soldee" as const)
+        : existante?.statut === "en_retard"
+          ? ("en_retard" as const)
+          : ("en_cours" as const),
   };
 
   const { error } = existante

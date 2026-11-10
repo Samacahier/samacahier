@@ -247,6 +247,32 @@ verifier("compte ancien : pas de notification", resaAncien.length, 0);
 // Nettoyage : ces ventes de test ne doivent pas fausser les totaux vérifiés plus bas.
 await db.query(`delete from public.ventes where id in ($1, $2)`, [venteC1, venteC2]);
 
+// --- Améliorations V1 (migration 20261110100000) ------------------------
+// Montants négatifs refusés pour toute nouvelle saisie.
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("vente à montant négatif", await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C1}', 'x', -1000, 10)`), "refusé");
+verifier("vente de quantité 0", await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire, quantite) values ('${C1}', 'x', 0, 0, 0)`), "refusé");
+verifier("dépense négative", await tenter(
+  `insert into public.depenses (commercant_id, libelle, montant) values ('${C1}', 'x', -5)`), "refusé");
+const venteOk = await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C1}', 'vente normale', 0, 0)`);
+verifier("vente normale à 0 FCFA (cadeau) acceptée", venteOk, "autorisé");
+await db.exec(`reset role;`);
+await db.query(`delete from public.ventes where description = 'vente normale'`);
+
+// Stockage : plus de listing anonyme ; chacun ne voit que son dossier.
+await db.query(`insert into storage.objects (bucket_id, name) values ('logos', '${C1}/a.png'), ('logos', '${C2}/b.png')`);
+await db.exec(`grant usage on schema storage to anon, authenticated; grant select on storage.objects to anon, authenticated; grant execute on function storage.foldername(text) to anon, authenticated;`);
+await db.exec(`set role anon; select set_config('test.uid', '', false);`);
+verifier("anonyme : listing des logos", (await db.query(`select count(*)::int n from storage.objects`)).rows[0].n, 0);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : voit seulement son dossier", (await db.query(`select name from storage.objects order by name`)).rows.map((r) => r.name), [`${C1}/a.png`]);
+await db.exec(`reset role;`);
+const bucket = (await db.query(`select file_size_limit, allowed_mime_types from storage.buckets where id = 'logos'`)).rows[0];
+verifier("bucket logos : limite 5 Mo et SVG exclu", [Number(bucket.file_size_limit), bucket.allowed_mime_types.includes("image/svg+xml")], [5242880, false]);
+
 // --- Mode maintenance ---------------------------------------------------
 await db.exec(`set role anon;`);
 const lectureAnon = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows;

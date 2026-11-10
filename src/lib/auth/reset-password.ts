@@ -1,16 +1,25 @@
 "use server";
 
+import { after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { rendreEmailHtml } from "@/lib/email/template";
 import { envoyerEmail } from "@/lib/email/resend";
 import { obtenirOrigineSite } from "@/lib/site-url";
+import { verifierCaptcha } from "@/lib/auth/captcha";
 
 // Génère le lien de réinitialisation via l'API admin (service_role) —
 // PAS resetPasswordForEmail, qui ferait envoyer l'email par Supabase lui-
 // même plutôt que par Resend avec notre gabarit. Le message de retour
 // reste générique dans tous les cas (compte trouvé ou non), pour ne pas
 // révéler si une adresse est inscrite.
-export async function demanderReinitialisationMotDePasse(email: string) {
+export async function demanderReinitialisationMotDePasse(email: string, jetonCaptcha?: string | null) {
+  // Anti-robot (audit 2026-11-08) : sans ce contrôle, l'action pouvait être
+  // appelée en boucle pour inonder une boîte mail ou épuiser le quota Resend.
+  // Supabase ne vérifie pas le CAPTCHA ici (API admin generateLink).
+  if (!(await verifierCaptcha(jetonCaptcha))) {
+    return { error: "La vérification anti-robot a échoué. Réessayez." };
+  }
+
   const admin = createAdminClient();
   const origine = await obtenirOrigineSite();
 
@@ -51,15 +60,19 @@ export async function demanderReinitialisationMotDePasse(email: string) {
     pied: "Si vous n'êtes pas à l'origine de cette demande, ignorez simplement cet e-mail.",
   });
 
-  const envoi = await envoyerEmail({
-    to: [email],
-    subject: "Réinitialisation de votre mot de passe Sama Cahier",
-    html,
+  // Envoi APRÈS la réponse (after) : le temps de réponse ne dépend plus de
+  // l'existence du compte (sinon l'attente de Resend, présente seulement pour
+  // un compte existant, permettait de deviner qui est inscrit — audit).
+  after(async () => {
+    const envoi = await envoyerEmail({
+      to: [email],
+      subject: "Réinitialisation de votre mot de passe Sama Cahier",
+      html,
+    });
+    if (envoi.error) {
+      console.error("[reset-password] envoi Resend échoué :", envoi.error);
+    }
   });
-
-  if (envoi.error) {
-    console.error("[reset-password] envoi Resend échoué :", envoi.error);
-  }
 
   return { error: null };
 }
