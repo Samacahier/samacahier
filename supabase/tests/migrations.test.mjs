@@ -11,7 +11,7 @@ const db = new PGlite({ extensions: { pgcrypto } });
 await db.exec(`
   create role anon nologin; create role authenticated nologin; create role service_role nologin;
   create schema auth; create schema storage;
-  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now());
+  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now(), last_sign_in_at timestamptz);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
   grant usage on schema auth to authenticated, anon;
   grant execute on function auth.uid() to authenticated, anon;
@@ -96,10 +96,35 @@ verifier(
   20,
 );
 
+// --- Suivi d'activité (évolution n°4) : mêmes données que admin_kpis ---
+// rn 1..400 : aucune vente ; parmi eux rn 1..20 inscrits il y a 3 jours.
+const cpt = (await db.query(`select public.admin_activite_compteurs() c`)).rows[0].c;
+verifier("activité : total", cpt.total, 1500);
+verifier("activité : inactifs = inactifs_14j", cpt.inactifs, k.inactifs_14j);
+verifier("activité : actifs", cpt.actifs, 1500 - 380);
+verifier("activité : jamais vendu", cpt.jamais_vendu, 400);
+const pageInactifs = (await db.query(`select * from public.admin_activite_commercants('inactifs', null, 10, 0)`)).rows;
+verifier("activité : page de 10 inactifs", pageInactifs.length, 10);
+verifier("activité : total renvoyé avec la page", Number(pageInactifs[0].total), 380);
+verifier("activité : e-mail du compte lu dans auth.users", /^c\d+@test$/.test(pageInactifs[0].email), true);
+verifier("activité : statut", pageInactifs.every((r) => r.statut === "inactif" && r.derniere_vente === null), true);
+const recherche = (await db.query(`select email from public.admin_activite_commercants('tous', 'c1499@', 10, 0)`)).rows.map((r) => r.email);
+verifier("activité : recherche par e-mail", recherche, ["c1499@test"]);
+const joker = (await db.query(`select count(*)::int n from public.admin_activite_commercants('tous', '%', 10000, 0)`)).rows[0].n;
+verifier("activité : % cherché littéralement", joker, 0);
+
 // --- admin_kpis() refusé à un commerçant ---
 const C1 = "10000000-0000-0000-0000-000000000001";
 const C2 = "10000000-0000-0000-0000-000000000002";
 await db.exec(`select set_config('test.uid', '${C1}', false);`);
+for (const appel of ["public.admin_activite_commercants()", "public.admin_activite_compteurs()"]) {
+  try {
+    await db.query(`select * from ${appel}`);
+    verifier(`${appel} refusé au commerçant`, "autorisé", "refusé");
+  } catch {
+    verifier(`${appel} refusé au commerçant`, "refusé", "refusé");
+  }
+}
 try {
   await db.query(`select public.admin_kpis()`);
   verifier("admin_kpis refusé au commerçant", "autorisé", "refusé");

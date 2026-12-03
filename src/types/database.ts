@@ -348,6 +348,20 @@ export type Database = {
         Args: { p_nombre_mois?: number };
         Returns: { mois: string; ca: number }[];
       };
+      // Voir migration 20261203173636_admin_suivi_activite.
+      admin_activite_commercants: {
+        Args: {
+          p_filtre?: string;
+          p_recherche?: string | null;
+          p_limite?: number;
+          p_decalage?: number;
+        };
+        Returns: ActiviteCommercantSql[];
+      };
+      admin_activite_compteurs: {
+        Args: Record<PropertyKey, never>;
+        Returns: { total: number; actifs: number; inactifs: number; jamais_vendu: number };
+      };
       admin_ca_par_commercant: {
         Args: { p_debut: string; p_fin: string; p_commercant_ids?: string[] };
         Returns: { commercant_id: string; ca: number; nombre_ventes: number }[];
@@ -356,6 +370,22 @@ export type Database = {
     Enums: { [_ in never]: never };
     CompositeTypes: { [_ in never]: never };
   };
+};
+
+// Ligne renvoyée par public.admin_activite_commercants().
+export type ActiviteCommercantSql = {
+  id: string;
+  nom_commerce: string;
+  email: string | null;
+  telephone: string | null;
+  inscrit_le: string;
+  derniere_connexion: string | null;
+  derniere_vente: string | null;
+  derniere_activite: string | null;
+  nombre_ventes: number;
+  statut: "actif" | "inactif";
+  compte_actif: boolean;
+  total: number;
 };
 
 // Résultat JSON de la fonction SQL public.admin_kpis().
