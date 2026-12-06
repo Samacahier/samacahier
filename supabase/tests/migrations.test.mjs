@@ -345,37 +345,57 @@ verifier("codes_acces: commerçant inactif → suspendu", (await verif("77123456
 await db.query(`update public.commercants set actif = true where id = $1`, [U1]);
 verifier("codes_acces: réactivé → accepté", (await verif("771234567", "5071")).erreur, null);
 
-// Limite par IP : 20 échecs par heure.
-let dernier = true;
-for (let i = 1; i <= 20; i++) dernier = (await db.query(`select public.noter_echec_ip('iphash') ok`)).rows[0].ok;
-verifier("codes_acces: 20 échecs IP tolérés", dernier, true);
-verifier("codes_acces: 21e échec IP refusé", (await db.query(`select public.noter_echec_ip('iphash') ok`)).rows[0].ok, false);
-verifier("codes_acces: autre IP non touchée", (await db.query(`select public.noter_echec_ip('autre') ok`)).rows[0].ok, true);
-await db.query(`update public.essais_ip set le = now() - interval '2 days' where ip_hash = 'autre'`);
-await db.query(`select public.noter_echec_ip('iphash')`);
-verifier("codes_acces: lignes de plus d'un jour purgées",
-  (await db.query(`select count(*)::int n from public.essais_ip where ip_hash = 'autre'`)).rows[0].n, 0);
+// definir_code : un compte lié garde son numéro ; compte suspendu refusé.
+verifier("codes_acces: autre numéro pour un compte déjà lié refusé",
+  await msg(`select public.definir_code($1, '761234567', '5071')`, [U1]), "numero_different");
+await db.query(`update public.commercants set actif = false where id = $1`, [U1]);
+verifier("codes_acces: definir_code refuse un commerçant inactif",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "suspendu");
+await db.query(`update public.commercants set actif = true where id = $1`, [U1]);
+await db.query(`update auth.users set banned_until = now() + interval '1 day' where id = $1`, [U1]);
+verifier("codes_acces: definir_code refuse un compte banni",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "suspendu");
+await db.query(`update auth.users set banned_until = null where id = $1`, [U1]);
+verifier("codes_acces: definir_code même numéro ok",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "ok");
 
-// ip_bloquee : lecture seule, vrai à partir de 20 échecs dans l'heure.
-const bloquee = async (h) => (await db.query(`select public.ip_bloquee($1) b`, [h])).rows[0].b;
-for (let i = 1; i <= 19; i++) await db.query(`select public.noter_echec_ip('ip2')`);
-verifier("codes_acces: ip_bloquee faux à 19 échecs", await bloquee("ip2"), false);
-verifier("codes_acces: ip_bloquee ne note rien", (await bloquee("ip2")) === false, true);
-await db.query(`select public.noter_echec_ip('ip2')`);
-verifier("codes_acces: ip_bloquee vrai à 20 échecs", await bloquee("ip2"), true);
-await db.query(`update public.essais_ip set le = now() - interval '2 hours' where ip_hash = 'ip2'`);
-verifier("codes_acces: ip_bloquee ignore les lignes de plus d'une heure", await bloquee("ip2"), false);
+// reserver_essai : limite par clé et par fenêtre, atomique.
+const reserver = async (cle, lim, fen) =>
+  (await db.query(`select public.reserver_essai($1, $2, $3::interval) ok`, [cle, lim, fen])).rows[0].ok;
+let dernier = true;
+for (let i = 1; i <= 20; i++) dernier = await reserver("iphash", 20, "1 hour");
+verifier("codes_acces: 20 essais tolérés", dernier, true);
+verifier("codes_acces: 21e essai refusé", await reserver("iphash", 20, "1 hour"), false);
+verifier("codes_acces: essai refusé non enregistré",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'iphash'`)).rows[0].n, 20);
+verifier("codes_acces: autre clé non touchée", await reserver("autre", 20, "1 hour"), true);
+await db.query(`update public.essais set le = now() - interval '2 hours' where cle = 'iphash'`);
+verifier("codes_acces: fenêtre respectée (lignes de 2 h ignorées)", await reserver("iphash", 20, "1 hour"), true);
+verifier("codes_acces: fenêtre plus large les compte encore", await reserver("iphash", 20, "3 hours"), false);
+await db.query(`update public.essais set le = now() - interval '2 days' where cle = 'autre'`);
+await reserver("iphash", 20, "1 hour");
+verifier("codes_acces: lignes de plus d'un jour purgées",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'autre'`)).rows[0].n, 0);
+// Appels parallèles : jamais plus que la limite.
+const parallele = await Promise.all(Array.from({ length: 10 }, () => reserver("para", 3, "1 hour")));
+verifier("codes_acces: appels parallèles limités à 3", parallele.filter(Boolean).length, 3);
+// liberer_essai : supprime une seule ligne (la plus récente).
+await db.query(`select public.liberer_essai('para')`);
+verifier("codes_acces: liberer_essai retire une ligne",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'para'`)).rows[0].n, 2);
+verifier("codes_acces: essai libéré réutilisable", await reserver("para", 3, "1 hour"), true);
+verifier("codes_acces: puis de nouveau plein", await reserver("para", 3, "1 hour"), false);
 
 // Droits : seules les fonctions serveur (service_role) touchent aux codes.
 for (const role of ["anon", "authenticated"]) {
   await db.exec(`set role ${role};`);
   verifier(`codes_acces: ${role} ne lit pas la table`, (await msg(`select * from public.codes_acces`)).includes("permission denied"), true);
-  verifier(`codes_acces: ${role} ne lit pas essais_ip`, (await msg(`select * from public.essais_ip`)).includes("permission denied"), true);
+  verifier(`codes_acces: ${role} ne lit pas essais`, (await msg(`select * from public.essais`)).includes("permission denied"), true);
   for (const appel of [
     `public.verifier_code('771234567', '5071')`,
     `public.definir_code('${U1}', '771234567', '5071')`,
-    `public.noter_echec_ip('x')`,
-    `public.ip_bloquee('x')`,
+    `public.reserver_essai('x', 1, '1 hour')`,
+    `public.liberer_essai('x')`,
   ]) {
     verifier(`codes_acces: ${role} ne peut pas exécuter ${appel.split("(")[0]}`, (await msg(`select ${appel}`)).includes("permission denied"), true);
   }

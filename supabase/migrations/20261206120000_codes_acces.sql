@@ -19,19 +19,19 @@ create table if not exists public.codes_acces (
   modifie_le      timestamptz not null default now()
 );
 
--- Échecs par IP hachée : pour qu'on ne puisse pas tester un code sur des
--- milliers de numéros depuis un même appareil réseau.
-create table if not exists public.essais_ip (
-  ip_hash text not null,
-  le      timestamptz not null default now()
+-- Compteur d'essais par clé (« connexion:<ip hachée> », « email-num:<numéro> »…) :
+-- limite le nombre de tentatives par fenêtre de temps, de façon atomique.
+create table if not exists public.essais (
+  cle text not null,
+  le  timestamptz not null default now()
 );
-create index if not exists essais_ip_hash_le on public.essais_ip (ip_hash, le);
+create index if not exists essais_cle_le on public.essais (cle, le);
 
 alter table public.codes_acces enable row level security;
-alter table public.essais_ip enable row level security;
+alter table public.essais enable row level security;
 -- Aucune règle RLS et aucun droit : ni anon ni authenticated n'y accèdent.
-revoke all on public.codes_acces, public.essais_ip from public, anon, authenticated;
-grant all on public.codes_acces, public.essais_ip to service_role;
+revoke all on public.codes_acces, public.essais from public, anon, authenticated;
+grant all on public.codes_acces, public.essais to service_role;
 
 -- ---------------------------------------------------------------------
 -- Numéro normalisé : "221" + 9 chiffres, mobile 70/75/76/77/78 ; sinon null.
@@ -67,7 +67,8 @@ $$;
 -- ---------------------------------------------------------------------
 -- Crée ou remplace le code d'un utilisateur et lie son numéro.
 -- Erreurs (message) : numero_invalide, code_invalide, code_trop_simple,
--- numero_deja_utilise.
+-- numero_deja_utilise, numero_different (le compte a déjà un autre numéro lié),
+-- suspendu (compte banni ou désactivé).
 create or replace function public.definir_code(p_user_id uuid, p_telephone text, p_code text)
 returns void
 language plpgsql
@@ -85,6 +86,14 @@ begin
   end if;
   if public.code_trop_simple(p_code) then
     raise exception using errcode = 'P0001', message = 'code_trop_simple';
+  end if;
+  if exists (select 1 from auth.users u where u.id = p_user_id and u.banned_until > now())
+     or exists (select 1 from public.commercants m where m.id = p_user_id and not m.actif) then
+    raise exception using errcode = 'P0001', message = 'suspendu';
+  end if;
+  -- Un compte déjà lié garde son numéro : seul l'admin peut le libérer.
+  if exists (select 1 from public.codes_acces where user_id = p_user_id and telephone <> v_tel) then
+    raise exception using errcode = 'P0001', message = 'numero_different';
   end if;
   if exists (select 1 from public.codes_acces where telephone = v_tel and user_id <> p_user_id) then
     raise exception using errcode = 'P0001', message = 'numero_deja_utilise';
@@ -169,45 +178,51 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------
--- Note un échec pour cette IP (hachée). Renvoie false au-delà de 20 échecs
--- dans l'heure. Purge les lignes de plus d'un jour.
-create or replace function public.noter_echec_ip(p_ip_hash text)
+-- Réserve un essai pour cette clé : renvoie false si la limite est déjà
+-- atteinte dans la fenêtre (rien n'est alors enregistré). Un verrou par clé
+-- rend « compter puis insérer » atomique : des appels parallèles ne
+-- dépassent pas la limite. Purge les lignes de plus d'un jour.
+create or replace function public.reserver_essai(p_cle text, p_limite int, p_fenetre interval)
 returns boolean
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
 begin
-  delete from public.essais_ip where le < now() - interval '1 day';
-  insert into public.essais_ip (ip_hash, le) values (p_ip_hash, now());
-  return (select count(*) from public.essais_ip
-           where ip_hash = p_ip_hash and le > now() - interval '1 hour') <= 20;
+  perform pg_advisory_xact_lock(hashtext(p_cle));
+  delete from public.essais where le < now() - interval '1 day';
+  if (select count(*) from public.essais where cle = p_cle and le > now() - p_fenetre) >= p_limite then
+    return false;
+  end if;
+  insert into public.essais (cle, le) values (p_cle, now());
+  return true;
 end;
 $$;
 
--- Lecture seule : cette IP (hachée) a-t-elle déjà 20 échecs dans l'heure ?
--- À appeler AVANT verifier_code, pour qu'une IP bloquée ne puisse plus deviner.
-create or replace function public.ip_bloquee(p_ip_hash text)
-returns boolean
-language sql
-stable
+-- Rend l'essai le plus récent de cette clé (ex. : connexion réussie).
+create or replace function public.liberer_essai(p_cle text)
+returns void
+language plpgsql
 security definer
 set search_path = public, extensions
 as $$
-  select count(*) >= 20 from public.essais_ip
-   where ip_hash = p_ip_hash and le > now() - interval '1 hour';
+begin
+  perform pg_advisory_xact_lock(hashtext(p_cle));
+  delete from public.essais
+   where ctid = (select ctid from public.essais where cle = p_cle order by le desc limit 1);
+end;
 $$;
 
-revoke all on function public.ip_bloquee(text) from public, anon, authenticated;
-grant execute on function public.ip_bloquee(text) to service_role;
+revoke all on function public.reserver_essai(text, int, interval) from public, anon, authenticated;
+revoke all on function public.liberer_essai(text) from public, anon, authenticated;
+grant execute on function public.reserver_essai(text, int, interval) to service_role;
+grant execute on function public.liberer_essai(text) to service_role;
 
 revoke all on function public.normaliser_telephone(text) from public, anon, authenticated;
 revoke all on function public.code_trop_simple(text) from public, anon, authenticated;
 revoke all on function public.definir_code(uuid, text, text) from public, anon, authenticated;
 revoke all on function public.verifier_code(text, text) from public, anon, authenticated;
-revoke all on function public.noter_echec_ip(text) from public, anon, authenticated;
 grant execute on function public.normaliser_telephone(text) to service_role;
 grant execute on function public.code_trop_simple(text) to service_role;
 grant execute on function public.definir_code(uuid, text, text) to service_role;
 grant execute on function public.verifier_code(text, text) to service_role;
-grant execute on function public.noter_echec_ip(text) to service_role;

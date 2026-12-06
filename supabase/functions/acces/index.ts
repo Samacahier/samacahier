@@ -3,6 +3,7 @@
 // ne fait que valider, appliquer le blocage par IP et ouvrir la session.
 // Jamais de code, de numéro ni de jeton dans les journaux.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { choisirIp } from "./ip.js";
 import { erreur, json, preflight } from "./reponses.ts";
 
 const DOMAINE_TECHNIQUE = "@telephone.sama-cahier.com";
@@ -12,6 +13,7 @@ const url = Deno.env.get("SUPABASE_URL")!;
 const cleAnon = Deno.env.get("SUPABASE_ANON_KEY")!;
 const cleService = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const selIp = Deno.env.get("ACCES_SEL_IP") ?? "";
+const sourceIp = Deno.env.get("ACCES_IP_SOURCE") ?? "cf-connecting-ip";
 
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 const admin = createClient(url, cleService, options);
@@ -21,10 +23,16 @@ const texte = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 // Empreinte de l'adresse IP (SHA-256 + sel secret) : on ne garde jamais l'IP elle-même.
 async function empreinteIp(req: Request): Promise<string> {
-  const ip = (req.headers.get("x-forwarded-for") ?? "inconnue").split(",")[0].trim();
+  const ip = choisirIp(req.headers, sourceIp);
   const octets = new TextEncoder().encode(`${selIp}:${ip}`);
   const hash = await crypto.subtle.digest("SHA-256", octets);
   return Array.from(new Uint8Array(hash), (o) => o.toString(16).padStart(2, "0")).join("");
+}
+
+// Réserve un essai (atomique côté SQL). false = limite atteinte.
+async function reserver(cle: string, limite: number, fenetre: string): Promise<boolean> {
+  const { data, error } = await admin.rpc("reserver_essai", { p_cle: cle, p_limite: limite, p_fenetre: fenetre });
+  return !error && data === true;
 }
 
 async function normaliser(telephone: unknown): Promise<string | null> {
@@ -39,6 +47,8 @@ function erreurDefinirCode(e: { message?: string; code?: string }): Response {
     code_invalide: 400,
     code_trop_simple: 400,
     numero_deja_utilise: 400,
+    numero_different: 400,
+    suspendu: 403,
   };
   if (e.code === "23505") return erreur("numero_deja_utilise", 400);
   const code = e.message ?? "";
@@ -62,7 +72,13 @@ async function ouvrirSession(userId: string) {
   return { access_token: data.session.access_token, refresh_token: data.session.refresh_token };
 }
 
-async function inscription(c: Corps): Promise<Response> {
+async function inscription(c: Corps, req: Request): Promise<Response> {
+  if (!(await reserver(`inscription:${await empreinteIp(req)}`, 10, "1 hour"))) return erreur("trop_de_demandes", 429);
+
+  const prenom = texte(c.prenom), boutique = texte(c.boutique), activite = texte(c.activite);
+  for (const v of [prenom, boutique, activite]) {
+    if (v.length < 1 || v.length > 60) return erreur("requete_invalide", 400);
+  }
   const tel = await normaliser(c.telephone);
   if (!tel) return erreur("numero_invalide", 400);
   const code = texte(c.code);
@@ -77,12 +93,7 @@ async function inscription(c: Corps): Promise<Response> {
   const { data: cree, error: errCreation } = await admin.auth.admin.createUser({
     email: `${tel}${DOMAINE_TECHNIQUE}`,
     email_confirm: true,
-    user_metadata: {
-      nom: texte(c.prenom),
-      telephone: `+${tel}`,
-      nom_commerce: texte(c.boutique),
-      activite: texte(c.activite),
-    },
+    user_metadata: { nom: prenom, telephone: `+${tel}`, nom_commerce: boutique, activite },
   });
   if (errCreation || !cree.user) {
     // Email technique déjà pris = numéro déjà utilisé.
@@ -90,23 +101,32 @@ async function inscription(c: Corps): Promise<Response> {
   }
   const userId = cree.user.id;
 
-  const { error: errCode } = await admin.rpc("definir_code", { p_user_id: userId, p_telephone: tel, p_code: code });
-  if (errCode) {
-    await admin.auth.admin.deleteUser(userId); // pas de compte orphelin
-    return erreurDefinirCode(errCode);
+  // Tout échec après la création (renvoyé ou levé) supprime le compte : pas d'orphelin.
+  let reussi = false;
+  try {
+    const { error: errCode } = await admin.rpc("definir_code", { p_user_id: userId, p_telephone: tel, p_code: code });
+    if (errCode) return erreurDefinirCode(errCode);
+    const session = await ouvrirSession(userId);
+    if (!session) return erreur("erreur_serveur", 500);
+    reussi = true;
+    return json({ session });
+  } finally {
+    if (!reussi) {
+      try {
+        const { error } = await admin.auth.admin.deleteUser(userId);
+        if (error) console.error("nettoyage du compte impossible", error.code ?? error.status);
+      } catch {
+        console.error("nettoyage du compte impossible");
+      }
+    }
   }
-  const session = await ouvrirSession(userId);
-  if (!session) {
-    await admin.auth.admin.deleteUser(userId);
-    return erreur("erreur_serveur", 500);
-  }
-  return json({ session });
 }
 
 async function connexion(c: Corps, req: Request): Promise<Response> {
   const ipHash = await empreinteIp(req);
-  const { data: bloquee } = await admin.rpc("ip_bloquee", { p_ip_hash: ipHash });
-  if (bloquee) return erreur("trop_de_demandes", 429);
+  // Un essai est réservé AVANT la vérification (atomique) ; rendu en cas de succès.
+  const cleIp = `connexion:${ipHash}`;
+  if (!(await reserver(cleIp, 20, "1 hour"))) return erreur("trop_de_demandes", 429);
 
   const { data, error } = await admin.rpc("verifier_code", {
     p_telephone: texte(c.telephone),
@@ -116,14 +136,12 @@ async function connexion(c: Corps, req: Request): Promise<Response> {
   if (error || !ligne) return erreur("erreur_serveur", 500);
 
   const e: string | null = ligne.erreur;
-  if (e === "incorrect") {
-    await admin.rpc("noter_echec_ip", { p_ip_hash: ipHash });
-    return erreur("incorrect", 401);
-  }
+  if (e === "incorrect") return erreur("incorrect", 401);
   if (e?.startsWith("bloque:")) return erreur("bloque", 429, { minutes: Number(e.split(":")[1]) });
   if (e === "suspendu") return erreur("suspendu", 403);
   if (e || !ligne.user_id) return erreur("erreur_serveur", 500);
 
+  await admin.rpc("liberer_essai", { p_cle: cleIp });
   const session = await ouvrirSession(ligne.user_id);
   if (!session) return erreur("erreur_serveur", 500);
   return json({ session, doit_changer: ligne.doit_changer === true });
@@ -144,25 +162,32 @@ async function definirCode(c: Corps, req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
-// Toujours { ok: true } : on ne révèle pas si le numéro existe.
-async function codeOublieEmail(c: Corps): Promise<Response> {
-  try {
-    const tel = await normaliser(c.telephone);
-    if (tel) {
-      const { data: ligne } = await admin.from("codes_acces").select("user_id").eq("telephone", tel).maybeSingle();
-      if (ligne) {
-        const { data: u } = await admin.auth.admin.getUserById(ligne.user_id);
-        const email = u?.user?.email;
-        if (email && !email.endsWith(DOMAINE_TECHNIQUE)) {
-          const anon: SupabaseClient = createClient(url, cleAnon, options);
-          await anon.auth.signInWithOtp({ email, options: { emailRedirectTo: LIEN_NOUVEAU_CODE } });
-        }
-      }
-    }
-  } catch {
-    console.error("code-oublie-email : envoi impossible");
+// Toujours { ok: true } : on ne révèle pas si le numéro existe. Limites : 5 par
+// IP et par heure, 1 par numéro et par 15 minutes (sinon on n'envoie rien).
+// La recherche et l'envoi se font en arrière-plan : le temps de réponse ne
+// distingue pas un compte avec email d'un autre.
+async function codeOublieEmail(c: Corps, req: Request): Promise<Response> {
+  const tel = await normaliser(c.telephone);
+  const autorise = (await reserver(`email-ip:${await empreinteIp(req)}`, 5, "1 hour")) &&
+    (!tel || (await reserver(`email-num:${tel}`, 1, "15 minutes")));
+  if (tel && autorise) {
+    const envoi = envoyerLien(tel).catch(() => console.error("code-oublie-email : envoi impossible"));
+    // deno-lint-ignore no-explicit-any
+    const rt = (globalThis as any).EdgeRuntime;
+    if (rt?.waitUntil) rt.waitUntil(envoi);
+    else await envoi;
   }
   return json({ ok: true });
+}
+
+async function envoyerLien(tel: string) {
+  const { data: ligne } = await admin.from("codes_acces").select("user_id").eq("telephone", tel).maybeSingle();
+  if (!ligne) return;
+  const { data: u } = await admin.auth.admin.getUserById(ligne.user_id);
+  const email = u?.user?.email;
+  if (!email || email.endsWith(DOMAINE_TECHNIQUE)) return;
+  const anon: SupabaseClient = createClient(url, cleAnon, options);
+  await anon.auth.signInWithOtp({ email, options: { emailRedirectTo: LIEN_NOUVEAU_CODE, shouldCreateUser: false } });
 }
 
 Deno.serve(async (req) => {
@@ -178,10 +203,10 @@ Deno.serve(async (req) => {
   }
   try {
     switch (corps.action) {
-      case "inscription": return await inscription(corps);
+      case "inscription": return await inscription(corps, req);
       case "connexion": return await connexion(corps, req);
       case "definir-code": return await definirCode(corps, req);
-      case "code-oublie-email": return await codeOublieEmail(corps);
+      case "code-oublie-email": return await codeOublieEmail(corps, req);
       default: return erreur("requete_invalide", 400);
     }
   } catch {

@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { randomInt, randomBytes } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import { choisirIp } from "../functions/acces/ip.js";
 
 const statut = Object.fromEntries(
   execFileSync("npx", ["supabase", "status", "-o", "env"], { encoding: "utf8" })
@@ -113,6 +114,7 @@ try {
   r = await appeler({ action: "inscription", telephone: tel3, code: "4821", ...profil });
   const { data: u4 } = await admin.auth.getUser(r.corps?.session?.access_token);
   if (u4?.user?.id) comptes.push(u4.user.id);
+  const jetonSuspendu = r.corps?.session?.access_token;
   await admin.from("commercants").update({ actif: false }).eq("id", u4?.user?.id);
   r = await appeler({ action: "connexion", telephone: tel3, code: "4821" });
   verifier("suspendu : connexion -> 403", r.statut === 403 && r.corps?.erreur === "suspendu", JSON.stringify(r));
@@ -139,12 +141,65 @@ try {
   await admin.rpc("definir_code", { p_user_id: ancien.user.id, p_telephone: tel4, p_code: "4821" });
   r = await appeler({ action: "code-oublie-email", telephone: tel4 });
   verifier("code-oublie-email : ancien compte -> { ok: true }", r.statut === 200 && r.corps?.ok === true, JSON.stringify(r));
-  await new Promise((res) => setTimeout(res, 1500));
-  const boite = emailReel.split("@")[0];
-  const courrier = await fetch(`http://127.0.0.1:54324/api/v1/mailbox/${boite}`).then((x) => x.json()).catch(() => null)
-    ?? await fetch(`http://127.0.0.1:54324/api/v1/search?query=to:${emailReel}`).then((x) => x.json()).catch(() => null);
-  const recu = Array.isArray(courrier) ? courrier.length > 0 : (courrier?.messages?.length ?? 0) > 0;
-  verifier("code-oublie-email : un email est arrivé dans la boîte locale", recu, JSON.stringify(courrier)?.slice(0, 100));
+  const nbCourriers = async () => {
+    const c = await fetch(`http://127.0.0.1:54324/api/v1/search?query=to:${emailReel}`).then((x) => x.json()).catch(() => null);
+    return c?.messages?.length ?? 0;
+  };
+  // L'envoi se fait en arrière-plan : on attend l'arrivée (20 s au plus).
+  for (let i = 0; i < 20 && (await nbCourriers()) === 0; i++) await new Promise((res) => setTimeout(res, 1000));
+  verifier("code-oublie-email : un email est arrivé dans la boîte locale", (await nbCourriers()) === 1, String(await nbCourriers()));
+  r = await appeler({ action: "code-oublie-email", telephone: tel4 });
+  await new Promise((res) => setTimeout(res, 15000));
+  verifier("code-oublie-email : 2e demande pour ce numéro -> ok:true mais aucun 2e email", r.corps?.ok === true && (await nbCourriers()) === 1, String(await nbCourriers()));
+  const ipMail = `198.51.100.${randomInt(1, 255)}`;
+  const rs = [];
+  for (let i = 0; i < 7; i++) rs.push(await appeler({ action: "code-oublie-email", telephone: numero() }, { ip: ipMail }));
+  verifier("code-oublie-email : au-delà de 5 par IP -> toujours ok:true", rs.every((x) => x.statut === 200 && x.corps?.ok === true));
+
+  // Contrôles renforcés
+  r = await appeler({ action: "definir-code", telephone: numero(), code: "9035" }, { jeton: jetonInscription });
+  verifier("definir-code : autre numéro pour un compte lié -> 400 numero_different", r.statut === 400 && r.corps?.erreur === "numero_different", JSON.stringify(r));
+  r = await appeler({ action: "definir-code", telephone: tel3, code: "9035" }, { jeton: jetonSuspendu });
+  verifier("definir-code : compte suspendu -> 403", r.statut === 403 && r.corps?.erreur === "suspendu", JSON.stringify(r));
+  const ipIns = `203.0.113.${randomInt(1, 255)}`;
+  let dr;
+  for (let i = 0; i < 10; i++) dr = await appeler({ action: "inscription", telephone: "000", code: "4821", ...profil }, { ip: ipIns });
+  verifier("inscription : 10 essais par IP tolérés", dr.statut === 400, JSON.stringify(dr));
+  dr = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil }, { ip: ipIns });
+  verifier("inscription : 11e essai -> 429 trop_de_demandes", dr.statut === 429 && dr.corps?.erreur === "trop_de_demandes", JSON.stringify(dr));
+  const ipVal = `203.0.113.${randomInt(1, 255)}`;
+  r = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil, prenom: "   " }, { ip: ipVal });
+  verifier("inscription : prénom vide -> 400 requete_invalide", r.statut === 400 && r.corps?.erreur === "requete_invalide", JSON.stringify(r));
+  r = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil, boutique: "x".repeat(61) }, { ip: ipVal });
+  verifier("inscription : boutique trop longue -> 400", r.statut === 400 && r.corps?.erreur === "requete_invalide", JSON.stringify(r));
+  r = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil, activite: "" }, { ip: ipVal });
+  verifier("inscription : activité vide -> 400", r.statut === 400 && r.corps?.erreur === "requete_invalide", JSON.stringify(r));
+  // Valeurs rognées à l'enregistrement
+  const telRogne = numero();
+  r = await appeler({ action: "inscription", telephone: telRogne, code: "4821", prenom: "  Fatou  ", boutique: " Chez Fatou ", activite: " Couture " }, { ip: ipVal });
+  const { data: ur } = await admin.auth.getUser(r.corps?.session?.access_token);
+  if (ur?.user?.id) comptes.push(ur.user.id);
+  verifier("inscription : valeurs rognées", ur?.user?.user_metadata?.nom === "Fatou" && ur?.user?.user_metadata?.nom_commerce === "Chez Fatou", JSON.stringify(ur?.user?.user_metadata));
+
+  // Limite IP : appels parallèles (jamais plus de 20 passages) ; succès rendus
+  const ipPara = `192.0.2.${randomInt(1, 255)}`;
+  const para = await Promise.all(Array.from({ length: 30 }, () => appeler({ action: "connexion", telephone: numero(), code: "4821" }, { ip: ipPara })));
+  const passes = para.filter((x) => x.statut === 401).length;
+  verifier("ip : 30 requêtes parallèles -> 20 passent, 10 refusées", passes === 20 && para.filter((x) => x.statut === 429).length === 10, `401=${passes}`);
+  const ipOk = `192.0.2.${randomInt(1, 255)}`;
+  const nbEssais = async () => (await admin.from("essais").select("*", { count: "exact", head: true }).like("cle", "connexion:%")).count;
+  const avantSucces = await nbEssais();
+  let tous = true;
+  for (let i = 0; i < 3; i++) tous &&= (await appeler({ action: "connexion", telephone: tel, code: "9035" }, { ip: ipOk })).statut === 200;
+  verifier("ip : 3 connexions réussies ne laissent aucun essai compté", tous && (await nbEssais()) === avantSucces, `${avantSucces} -> ${await nbEssais()}`);
+
+  // Choix de l'adresse IP (fonction pure)
+  const h = (o) => new Headers(o);
+  verifier("ip-source : défaut = cf-connecting-ip, xff falsifié ignoré", choisirIp(h({ "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "6.6.6.6, 2.2.2.2" })) === "1.1.1.1");
+  verifier("ip-source : défaut sans cf -> dernier xff", choisirIp(h({ "x-forwarded-for": "6.6.6.6, 2.2.2.2" })) === "2.2.2.2");
+  verifier("ip-source : xff-last ignore le premier élément", choisirIp(h({ "x-forwarded-for": "6.6.6.6, 2.2.2.2" }), "xff-last") === "2.2.2.2");
+  verifier("ip-source : xff-first (essai local)", choisirIp(h({ "x-forwarded-for": "6.6.6.6, 2.2.2.2" }), "xff-first") === "6.6.6.6");
+  verifier("ip-source : x-real-ip en dernier recours", choisirIp(h({ "x-real-ip": "3.3.3.3" })) === "3.3.3.3");
 
   // CORS
   const pre = await fetch(ENDPOINT, { method: "OPTIONS", headers: { Origin: "http://localhost:8081", "Access-Control-Request-Method": "POST" } });
