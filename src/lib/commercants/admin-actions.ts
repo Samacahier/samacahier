@@ -81,17 +81,10 @@ export async function sendCommercantEmail(commercantId: string, objet: string, m
   return envoyerEmail({ to: [data.user.email], subject: objet, html });
 }
 
-// Numéro sénégalais → "221" + 9 chiffres (mobiles 70/75/76/77/78), sinon null.
-function normaliserTelephone(brut: string | null): string | null {
-  let v = (brut ?? "").replace(/\D/g, "");
-  if (v.startsWith("00221")) v = v.slice(2);
-  if (v.length === 9) v = `221${v}`;
-  return /^221(70|75|76|77|78)\d{7}$/.test(v) ? v : null;
-}
-
 export type ReinitialisationCode = {
   error: string | null;
   code?: string;
+  telephone?: string; // numéro lié à l'app, 221XXXXXXXXX
   whatsappUrl?: string;
 };
 
@@ -115,7 +108,8 @@ export async function reinitialiserCodeApp(commercantId: string): Promise<Reinit
           : "Impossible de réinitialiser le code.",
     };
   }
-  if (!data) return { error: "Impossible de réinitialiser le code." };
+  const ligne = data?.[0];
+  if (!ligne?.code || !ligne.telephone) return { error: "Impossible de réinitialiser le code." };
 
   const commercant = await getCommercant(commercantId);
   await enregistrerLog(
@@ -125,13 +119,10 @@ export async function reinitialiserCodeApp(commercantId: string): Promise<Reinit
     `Code de l'app réinitialisé — ${commercant?.nom_commerce ?? commercantId}`,
   );
 
-  const telephone =
-    normaliserTelephone(commercant?.telephone_pro ?? null) ??
-    normaliserTelephone(commercant?.telephone ?? null);
-  const message = `Bonjour, voici votre code provisoire Sama Cahier : ${data}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
-  const whatsappUrl = `https://wa.me/${telephone ?? ""}?text=${encodeURIComponent(message)}`;
+  const message = `Bonjour, voici votre code provisoire Sama Cahier : ${ligne.code}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
+  const whatsappUrl = `https://wa.me/${ligne.telephone}?text=${encodeURIComponent(message)}`;
 
-  return { error: null, code: data, whatsappUrl };
+  return { error: null, code: ligne.code, telephone: ligne.telephone, whatsappUrl };
 }
 
 // Libère le numéro d'un commerçant (supprime son code) : il pourra

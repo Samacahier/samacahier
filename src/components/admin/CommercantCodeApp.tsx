@@ -7,11 +7,16 @@ type CommercantCodeAppProps = {
   commercantId: string;
 };
 
+// 221771234567 → +221 77 123 45 67
+function formaterTelephone(t: string): string {
+  return t.replace(/^221(\d{2})(\d{3})(\d{2})(\d{2})$/, "+221 $1 $2 $3 $4");
+}
+
 export default function CommercantCodeApp({ commercantId }: CommercantCodeAppProps) {
   const [loading, setLoading] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [resultat, setResultat] = useState<{ code: string; whatsappUrl: string } | null>(null);
+  const [resultat, setResultat] = useState<{ code: string; telephone: string; whatsappUrl: string } | null>(null);
 
   async function handleReinitialiser() {
     if (
@@ -27,11 +32,11 @@ export default function CommercantCodeApp({ commercantId }: CommercantCodeAppPro
     setResultat(null);
     const res = await reinitialiserCodeApp(commercantId);
     setLoading(false);
-    if (res.error || !res.code || !res.whatsappUrl) {
+    if (res.error || !res.code || !res.telephone || !res.whatsappUrl) {
       setErreur(res.error ?? "Impossible de réinitialiser le code.");
       return;
     }
-    setResultat({ code: res.code, whatsappUrl: res.whatsappUrl });
+    setResultat({ code: res.code, telephone: res.telephone, whatsappUrl: res.whatsappUrl });
   }
 
   async function handleLiberer() {
@@ -68,6 +73,12 @@ export default function CommercantCodeApp({ commercantId }: CommercantCodeAppPro
           </p>
           <p className="font-mono text-4xl font-semibold tracking-[0.3em] text-ink">
             {resultat.code}
+          </p>
+          <p className="text-sm text-ink">
+            Numéro lié à l&apos;app : {formaterTelephone(resultat.telephone)}
+          </p>
+          <p className="text-xs text-status-impaye">
+            Vérifiez que c&apos;est bien ce numéro qui a écrit au support avant d&apos;envoyer le code.
           </p>
           <a
             href={resultat.whatsappUrl}

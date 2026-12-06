@@ -365,7 +365,7 @@ export type Database = {
       // Voir migration 20261206121000_admin_reinitialiser_code.
       admin_reinitialiser_code: {
         Args: { p_user_id: string; p_liberer_numero?: boolean };
-        Returns: string | null;
+        Returns: { code: string | null; telephone: string }[];
       };
       admin_ca_par_commercant: {
         Args: { p_debut: string; p_fin: string; p_commercant_ids?: string[] };

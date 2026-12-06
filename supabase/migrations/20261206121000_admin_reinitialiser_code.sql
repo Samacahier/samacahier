@@ -2,28 +2,33 @@
 -- p_liberer_numero = false : génère un code provisoire à 4 chiffres (valable
 -- 24 h, l'utilisateur devra en choisir un nouveau) et le renvoie UNE fois.
 -- p_liberer_numero = true : supprime la ligne, le numéro redevient libre.
+-- Renvoie aussi le numéro lié au compte (celui de la connexion), pour que
+-- le code parte vers le bon numéro ; `code` est null quand on libère.
 -- Erreurs (message) : interdit, aucun_code.
 create or replace function public.admin_reinitialiser_code(p_user_id uuid, p_liberer_numero boolean default false)
-returns text
+returns table (code text, telephone text)
 language plpgsql
 security definer
 set search_path = public, extensions
 as $$
 declare
   v_code text;
+  v_tel text;
   v_octets bytea;
 begin
   if not public.is_admin() then
     raise exception using errcode = 'P0001', message = 'interdit';
   end if;
 
-  if not exists (select 1 from public.codes_acces where user_id = p_user_id) then
+  select c.telephone into v_tel from public.codes_acces c where c.user_id = p_user_id;
+  if not found then
     raise exception using errcode = 'P0001', message = 'aucun_code';
   end if;
 
   if p_liberer_numero then
     delete from public.codes_acces where user_id = p_user_id;
-    return null;
+    return query select null::text, v_tel;
+    return;
   end if;
 
   loop
@@ -36,7 +41,7 @@ begin
     exit when not public.code_trop_simple(v_code);
   end loop;
 
-  update public.codes_acces
+  update public.codes_acces c
      set code_hash       = crypt(v_code, gen_salt('bf', 8)),
          doit_changer    = true,
          expire_le       = now() + interval '24 hours',
@@ -44,9 +49,9 @@ begin
          series_bloquees = 0,
          bloque_jusqu_a  = null,
          modifie_le      = now()
-   where user_id = p_user_id;
+   where c.user_id = p_user_id;
 
-  return v_code;
+  return query select v_code, v_tel;
 end;
 $$;
 

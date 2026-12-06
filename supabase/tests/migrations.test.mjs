@@ -387,7 +387,7 @@ await db.exec(`reset role;`);
 
 // --- Réinitialisation du code par un admin -------------------------------
 const reinit = (u, liberer = false) =>
-  db.query(`select public.admin_reinitialiser_code($1, $2) c`, [u, liberer]);
+  db.query(`select * from public.admin_reinitialiser_code($1, $2)`, [u, liberer]);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 verifier("codes_acces admin: non-admin refusé", await msg(`select public.admin_reinitialiser_code('${U1}')`), "interdit");
@@ -401,7 +401,7 @@ await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}',
 verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}')`), "aucun_code");
 const codesGeneres = new Set();
 for (let i = 0; i < 40; i++) {
-  codesGeneres.add((await reinit(U1)).rows[0].c);
+  codesGeneres.add((await reinit(U1)).rows[0].code);
 }
 await db.exec(`reset role;`);
 verifier("codes_acces admin: codes de 4 chiffres, jamais trop simples",
@@ -409,15 +409,19 @@ verifier("codes_acces admin: codes de 4 chiffres, jamais trop simples",
 verifier("codes_acces admin: codes variés", codesGeneres.size > 10, true);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-const prov = (await reinit(U1)).rows[0].c;
+const premier = (await reinit(U1)).rows[0];
+const prov = premier.code;
+const telReinit = premier.telephone;
+verifier("codes_acces admin: téléphone renvoyé = numéro lié", telReinit, "221771234567");
 await db.exec(`reset role;`);
 r = await verif("771234567", prov);
 verifier("codes_acces admin: code provisoire → doit_changer", [r.user_id, r.doit_changer, r.erreur], [U1, true, null]);
 const l = (await db.query(`select expire_le > now() + interval '23 hours' and expire_le <= now() + interval '24 hours' ok from public.codes_acces where user_id = $1`, [U1])).rows[0];
 verifier("codes_acces admin: valable 24 h", l.ok, true);
+verifier("codes_acces admin: renvoie le numéro lié au compte", (await db.query(`select telephone from public.codes_acces where user_id = $1`, [U1])).rows[0].telephone, telReinit);
 await db.query(`update public.codes_acces set essais_rates = 3, series_bloquees = 2, bloque_jusqu_a = now() + interval '1 hour' where user_id = $1`, [U1]);
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-const prov2 = (await reinit(U1)).rows[0].c;
+const prov2 = (await reinit(U1)).rows[0].code;
 await db.exec(`reset role;`);
 verifier("codes_acces admin: remet les compteurs et le blocage à zéro",
   (await db.query(`select essais_rates, series_bloquees, bloque_jusqu_a from public.codes_acces where user_id = $1`, [U1])).rows[0],
@@ -427,7 +431,8 @@ await db.query(`update public.codes_acces set expire_le = now() - interval '1 mi
 verifier("codes_acces admin: provisoire expiré → incorrect", (await verif("771234567", prov2)).erreur, "incorrect");
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-verifier("codes_acces admin: libérer le numéro → null", (await reinit(U1, true)).rows[0].c, null);
+const lib = (await reinit(U1, true)).rows[0];
+verifier("codes_acces admin: libérer le numéro → code null, numéro lié", [lib.code, lib.telephone], [null, "221771234567"]);
 await db.exec(`reset role;`);
 verifier("codes_acces admin: ligne supprimée",
   (await db.query(`select count(*)::int n from public.codes_acces where user_id = $1`, [U1])).rows[0].n, 0);
