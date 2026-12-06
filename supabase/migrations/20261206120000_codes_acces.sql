@@ -125,6 +125,8 @@ declare
 begin
   select * into v_ligne from public.codes_acces c where c.telephone = v_tel for update;
   if not found then
+    -- Comparaison factice : même coût qu'un numéro connu (pas de fuite par le temps).
+    perform crypt(coalesce(p_code, ''), '$2a$08$aWz7LUNgSzPFL3wAHJNe1.amv.maaQSkLrfjiUABoxC626Rg3CIfG');
     return query select null::uuid, null::boolean, 'incorrect'::text;
     return;
   end if;
@@ -182,6 +184,22 @@ begin
            where ip_hash = p_ip_hash and le > now() - interval '1 hour') <= 20;
 end;
 $$;
+
+-- Lecture seule : cette IP (hachée) a-t-elle déjà 20 échecs dans l'heure ?
+-- À appeler AVANT verifier_code, pour qu'une IP bloquée ne puisse plus deviner.
+create or replace function public.ip_bloquee(p_ip_hash text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select count(*) >= 20 from public.essais_ip
+   where ip_hash = p_ip_hash and le > now() - interval '1 hour';
+$$;
+
+revoke all on function public.ip_bloquee(text) from public, anon, authenticated;
+grant execute on function public.ip_bloquee(text) to service_role;
 
 revoke all on function public.normaliser_telephone(text) from public, anon, authenticated;
 revoke all on function public.code_trop_simple(text) from public, anon, authenticated;

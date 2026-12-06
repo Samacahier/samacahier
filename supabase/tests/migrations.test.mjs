@@ -356,6 +356,16 @@ await db.query(`select public.noter_echec_ip('iphash')`);
 verifier("codes_acces: lignes de plus d'un jour purgées",
   (await db.query(`select count(*)::int n from public.essais_ip where ip_hash = 'autre'`)).rows[0].n, 0);
 
+// ip_bloquee : lecture seule, vrai à partir de 20 échecs dans l'heure.
+const bloquee = async (h) => (await db.query(`select public.ip_bloquee($1) b`, [h])).rows[0].b;
+for (let i = 1; i <= 19; i++) await db.query(`select public.noter_echec_ip('ip2')`);
+verifier("codes_acces: ip_bloquee faux à 19 échecs", await bloquee("ip2"), false);
+verifier("codes_acces: ip_bloquee ne note rien", (await bloquee("ip2")) === false, true);
+await db.query(`select public.noter_echec_ip('ip2')`);
+verifier("codes_acces: ip_bloquee vrai à 20 échecs", await bloquee("ip2"), true);
+await db.query(`update public.essais_ip set le = now() - interval '2 hours' where ip_hash = 'ip2'`);
+verifier("codes_acces: ip_bloquee ignore les lignes de plus d'une heure", await bloquee("ip2"), false);
+
 // Droits : seules les fonctions serveur (service_role) touchent aux codes.
 for (const role of ["anon", "authenticated"]) {
   await db.exec(`set role ${role};`);
@@ -365,6 +375,7 @@ for (const role of ["anon", "authenticated"]) {
     `public.verifier_code('771234567', '5071')`,
     `public.definir_code('${U1}', '771234567', '5071')`,
     `public.noter_echec_ip('x')`,
+    `public.ip_bloquee('x')`,
   ]) {
     verifier(`codes_acces: ${role} ne peut pas exécuter ${appel.split("(")[0]}`, (await msg(`select ${appel}`)).includes("permission denied"), true);
   }
