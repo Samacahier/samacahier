@@ -362,7 +362,7 @@ export type Database = {
         Args: Record<PropertyKey, never>;
         Returns: { total: number; actifs: number; inactifs: number; jamais_vendu: number };
       };
-      // Voir migration 20261206121000_admin_reinitialiser_code.
+      // Voir migration 20261208192141_admin_reinitialiser_code.
       admin_reinitialiser_code: {
         Args: { p_user_id: string; p_liberer_numero?: boolean };
         Returns: { code: string | null; telephone: string }[];
