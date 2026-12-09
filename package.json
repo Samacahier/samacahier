@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:sql": "node supabase/tests/migrations.test.mjs supabase/migrations"
+    "test:sql": "node supabase/tests/migrations.test.mjs supabase/migrations",
+    "test:ip": "node supabase/tests/ip.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.4",

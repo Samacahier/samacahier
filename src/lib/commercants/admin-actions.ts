@@ -90,7 +90,7 @@ export type ReinitialisationCode = {
 
 // Réinitialise le code de l'app d'un commerçant : code provisoire de 4
 // chiffres valable 24 h, renvoyé une seule fois (jamais journalisé ni
-// stocké en clair). Journal : l'action seulement, sans le code.
+// stocké en clair). Journal : écrit par la fonction SQL, sans le code.
 export async function reinitialiserCodeApp(commercantId: string): Promise<ReinitialisationCode> {
   const { error: erreurAuth, adminId } = await verifierAdmin();
   if (erreurAuth || !adminId) return { error: erreurAuth };
@@ -111,14 +111,7 @@ export async function reinitialiserCodeApp(commercantId: string): Promise<Reinit
   const ligne = data?.[0];
   if (!ligne?.code || !ligne.telephone) return { error: "Impossible de réinitialiser le code." };
 
-  const commercant = await getCommercant(commercantId);
-  await enregistrerLog(
-    adminId,
-    "reinitialisation_code",
-    commercantId,
-    `Code de l'app réinitialisé — ${commercant?.nom_commerce ?? commercantId}`,
-  );
-
+// Le journal est écrit par la fonction SQL elle-même (même transaction).
   const message = `Bonjour, voici votre code provisoire Sama Cahier : ${ligne.code}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
   const whatsappUrl = `https://wa.me/${ligne.telephone}?text=${encodeURIComponent(message)}`;
 
@@ -145,12 +138,5 @@ export async function libererNumeroApp(commercantId: string) {
     };
   }
 
-  const commercant = await getCommercant(commercantId);
-  await enregistrerLog(
-    adminId,
-    "liberation_numero",
-    commercantId,
-    `Numéro de l'app libéré — ${commercant?.nom_commerce ?? commercantId}`,
-  );
   return { error: null };
 }

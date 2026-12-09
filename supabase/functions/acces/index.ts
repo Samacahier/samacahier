@@ -21,12 +21,19 @@ const admin = createClient(url, cleService, options);
 type Corps = Record<string, unknown>;
 const texte = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
-// Empreinte de l'adresse IP (SHA-256 + sel secret) : on ne garde jamais l'IP elle-même.
-async function empreinteIp(req: Request): Promise<string> {
-  const ip = choisirIp(req.headers, sourceIp);
-  const octets = new TextEncoder().encode(`${selIp}:${ip}`);
+// Empreinte (SHA-256 + sel secret) : on ne garde jamais une IP ni un numéro en clair.
+async function empreinte(valeur: string): Promise<string> {
+  const octets = new TextEncoder().encode(`${selIp}:${valeur}`);
   const hash = await crypto.subtle.digest("SHA-256", octets);
   return Array.from(new Uint8Array(hash), (o) => o.toString(16).padStart(2, "0")).join("");
+}
+
+// Empreinte de l'IP du client, ou null si l'infrastructure n'en donne pas : on
+// ne met alors PAS tous les utilisateurs dans un même seau (la limite par IP
+// deviendrait globale) ; seules les limites par numéro s'appliquent.
+async function empreinteIp(req: Request): Promise<string | null> {
+  const ip = choisirIp(req.headers, sourceIp);
+  return ip === "inconnue" ? null : await empreinte(ip);
 }
 
 // Réserve un essai (atomique côté SQL). false = limite atteinte.
@@ -73,7 +80,10 @@ async function ouvrirSession(userId: string) {
 }
 
 async function inscription(c: Corps, req: Request): Promise<Response> {
-  if (!(await reserver(`inscription:${await empreinteIp(req)}`, 10, "1 hour"))) return erreur("trop_de_demandes", 429);
+  // Sans IP identifiable, on refuse la création de comptes (pas de frein possible).
+  const ipHash = await empreinteIp(req);
+  if (!ipHash) return erreur("trop_de_demandes", 429);
+  if (!(await reserver(`inscription:${ipHash}`, 20, "1 hour"))) return erreur("trop_de_demandes", 429);
 
   const prenom = texte(c.prenom), boutique = texte(c.boutique), activite = texte(c.activite);
   for (const v of [prenom, boutique, activite]) {
@@ -93,6 +103,9 @@ async function inscription(c: Corps, req: Request): Promise<Response> {
   const { data: cree, error: errCreation } = await admin.auth.admin.createUser({
     email: `${tel}${DOMAINE_TECHNIQUE}`,
     email_confirm: true,
+    // Marque que seule cette fonction peut poser : la base refuse cette adresse
+    // technique à toute autre inscription (voir refuser_email_technique).
+    app_metadata: { origine: "acces" },
     user_metadata: { nom: prenom, telephone: `+${tel}`, nom_commerce: boutique, activite },
   });
   if (errCreation || !cree.user) {
@@ -125,8 +138,9 @@ async function inscription(c: Corps, req: Request): Promise<Response> {
 async function connexion(c: Corps, req: Request): Promise<Response> {
   const ipHash = await empreinteIp(req);
   // Un essai est réservé AVANT la vérification (atomique) ; rendu en cas de succès.
-  const cleIp = `connexion:${ipHash}`;
-  if (!(await reserver(cleIp, 20, "1 hour"))) return erreur("trop_de_demandes", 429);
+  // 60 par heure : des commerçants légitimes partagent parfois la même IP (réseau mobile).
+  const cleIp = ipHash ? `connexion:${ipHash}` : null;
+  if (cleIp && !(await reserver(cleIp, 60, "1 hour"))) return erreur("trop_de_demandes", 429);
 
   const { data, error } = await admin.rpc("verifier_code", {
     p_telephone: texte(c.telephone),
@@ -141,7 +155,7 @@ async function connexion(c: Corps, req: Request): Promise<Response> {
   if (e === "suspendu") return erreur("suspendu", 403);
   if (e || !ligne.user_id) return erreur("erreur_serveur", 500);
 
-  await admin.rpc("liberer_essai", { p_cle: cleIp });
+  if (cleIp) await admin.rpc("liberer_essai", { p_cle: cleIp });
   const session = await ouvrirSession(ligne.user_id);
   if (!session) return erreur("erreur_serveur", 500);
   return json({ session, doit_changer: ligne.doit_changer === true });
@@ -153,6 +167,11 @@ async function definirCode(c: Corps, req: Request): Promise<Response> {
   const { data, error } = await admin.auth.getUser(jeton);
   if (error || !data.user) return erreur("non_connecte", 401);
 
+  // Frein : lier un numéro n'a pas de preuve de possession (pas de SMS), donc on limite.
+  const ipHash = await empreinteIp(req);
+  if (ipHash && !(await reserver(`definir:${ipHash}`, 20, "1 hour"))) return erreur("trop_de_demandes", 429);
+  if (!(await reserver(`definir-user:${data.user.id}`, 10, "1 hour"))) return erreur("trop_de_demandes", 429);
+
   const { error: errCode } = await admin.rpc("definir_code", {
     p_user_id: data.user.id,
     p_telephone: texte(c.telephone),
@@ -162,14 +181,15 @@ async function definirCode(c: Corps, req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
-// Toujours { ok: true } : on ne révèle pas si le numéro existe. Limites : 5 par
+// Toujours { ok: true } : on ne révèle pas si le numéro existe. Limites : 10 par
 // IP et par heure, 1 par numéro et par 15 minutes (sinon on n'envoie rien).
 // La recherche et l'envoi se font en arrière-plan : le temps de réponse ne
 // distingue pas un compte avec email d'un autre.
 async function codeOublieEmail(c: Corps, req: Request): Promise<Response> {
   const tel = await normaliser(c.telephone);
-  const autorise = (await reserver(`email-ip:${await empreinteIp(req)}`, 5, "1 hour")) &&
-    (!tel || (await reserver(`email-num:${tel}`, 1, "15 minutes")));
+  const ipHash = await empreinteIp(req);
+  const autorise = (!ipHash || (await reserver(`email-ip:${ipHash}`, 10, "1 hour"))) &&
+    (!tel || (await reserver(`email-num:${await empreinte(tel)}`, 1, "15 minutes")));
   if (tel && autorise) {
     const envoi = envoyerLien(tel).catch(() => console.error("code-oublie-email : envoi impossible"));
     // deno-lint-ignore no-explicit-any
