@@ -18,25 +18,39 @@
 
 -- ---------------------------------------------------------------------
 -- B1. Adresse technique réservée à la fonction « acces ».
+-- Contrôle DIFFÉRÉ (fin de transaction) : GoTrue insère d'abord le compte puis
+-- pose app_metadata dans la même transaction ; un contrôle immédiat verrait
+-- donc toujours la marque absente. On relit la ligne finale.
 create or replace function public.refuser_email_technique()
 returns trigger
 language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  v_email text;
+  v_origine text;
 begin
-  if lower(coalesce(new.email, '')) like '%@telephone.sama-cahier.com'
-     and (tg_op = 'INSERT' or new.email is distinct from old.email)
-     and coalesce(new.raw_app_meta_data ->> 'origine', '') <> 'acces' then
+  if tg_op = 'UPDATE' and new.email is not distinct from old.email then
+    return null;
+  end if;
+  select lower(coalesce(u.email, '')), coalesce(u.raw_app_meta_data ->> 'origine', '')
+    into v_email, v_origine
+    from auth.users u where u.id = new.id;
+  if not found then
+    return null; -- compte supprimé entre-temps (ex. nettoyage d'une inscription échouée)
+  end if;
+  if v_email like '%@telephone.sama-cahier.com' and v_origine <> 'acces' then
     raise exception 'email_reserve' using errcode = 'P0001';
   end if;
-  return new;
+  return null;
 end;
 $$;
 
 drop trigger if exists refuser_email_technique on auth.users;
-create trigger refuser_email_technique
-  before insert or update of email on auth.users
+create constraint trigger refuser_email_technique
+  after insert or update of email on auth.users
+  deferrable initially deferred
   for each row execute function public.refuser_email_technique();
 
 -- ---------------------------------------------------------------------

@@ -119,13 +119,13 @@ try {
   r = await appeler({ action: "connexion", telephone: tel3, code: "4821" });
   verifier("suspendu : connexion -> 403", r.statut === 403 && r.corps?.erreur === "suspendu", JSON.stringify(r));
 
-  // Blocage par IP (20 échecs / heure), numéros inconnus
+  // Blocage par IP (60 essais / heure), numéros inconnus
   const ipAttaque = `192.0.2.${randomInt(1, 255)}`;
   let dernier;
-  for (let i = 0; i < 20; i++) dernier = await appeler({ action: "connexion", telephone: numero(), code: "4821" }, { ip: ipAttaque });
-  verifier("ip : 20 échecs -> toujours 401", dernier.statut === 401, JSON.stringify(dernier));
+  for (let i = 0; i < 60; i++) dernier = await appeler({ action: "connexion", telephone: numero(), code: "4821" }, { ip: ipAttaque });
+  verifier("ip : 60 échecs -> toujours 401", dernier.statut === 401, JSON.stringify(dernier));
   r = await appeler({ action: "connexion", telephone: tel, code: "9035" }, { ip: ipAttaque });
-  verifier("ip : 21e requête -> 429 trop_de_demandes, même avec le bon code", r.statut === 429 && r.corps?.erreur === "trop_de_demandes", JSON.stringify(r));
+  verifier("ip : 61e requête -> 429 trop_de_demandes, même avec le bon code", r.statut === 429 && r.corps?.erreur === "trop_de_demandes", JSON.stringify(r));
 
   // code-oublie-email
   r = await appeler({ action: "code-oublie-email", telephone: numero() });
@@ -163,10 +163,10 @@ try {
   verifier("definir-code : compte suspendu -> 403", r.statut === 403 && r.corps?.erreur === "suspendu", JSON.stringify(r));
   const ipIns = `203.0.113.${randomInt(1, 255)}`;
   let dr;
-  for (let i = 0; i < 10; i++) dr = await appeler({ action: "inscription", telephone: "000", code: "4821", ...profil }, { ip: ipIns });
-  verifier("inscription : 10 essais par IP tolérés", dr.statut === 400, JSON.stringify(dr));
+  for (let i = 0; i < 20; i++) dr = await appeler({ action: "inscription", telephone: "000", code: "4821", ...profil }, { ip: ipIns });
+  verifier("inscription : 20 essais par IP tolérés", dr.statut === 400, JSON.stringify(dr));
   dr = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil }, { ip: ipIns });
-  verifier("inscription : 11e essai -> 429 trop_de_demandes", dr.statut === 429 && dr.corps?.erreur === "trop_de_demandes", JSON.stringify(dr));
+  verifier("inscription : 21e essai -> 429 trop_de_demandes", dr.statut === 429 && dr.corps?.erreur === "trop_de_demandes", JSON.stringify(dr));
   const ipVal = `203.0.113.${randomInt(1, 255)}`;
   r = await appeler({ action: "inscription", telephone: numero(), code: "4821", ...profil, prenom: "   " }, { ip: ipVal });
   verifier("inscription : prénom vide -> 400 requete_invalide", r.statut === 400 && r.corps?.erreur === "requete_invalide", JSON.stringify(r));
@@ -181,17 +181,37 @@ try {
   if (ur?.user?.id) comptes.push(ur.user.id);
   verifier("inscription : valeurs rognées", ur?.user?.user_metadata?.nom === "Fatou" && ur?.user?.user_metadata?.nom_commerce === "Chez Fatou", JSON.stringify(ur?.user?.user_metadata));
 
-  // Limite IP : appels parallèles (jamais plus de 20 passages) ; succès rendus
+  // Limite IP : appels parallèles (jamais plus de 60 passages) ; succès rendus
   const ipPara = `192.0.2.${randomInt(1, 255)}`;
-  const para = await Promise.all(Array.from({ length: 30 }, () => appeler({ action: "connexion", telephone: numero(), code: "4821" }, { ip: ipPara })));
+  const para = await Promise.all(Array.from({ length: 80 }, () => appeler({ action: "connexion", telephone: numero(), code: "4821" }, { ip: ipPara })));
   const passes = para.filter((x) => x.statut === 401).length;
-  verifier("ip : 30 requêtes parallèles -> 20 passent, 10 refusées", passes === 20 && para.filter((x) => x.statut === 429).length === 10, `401=${passes}`);
+  verifier("ip : 80 requêtes parallèles -> 60 passent, 20 refusées", passes === 60 && para.filter((x) => x.statut === 429).length === 20, `401=${passes}`);
   const ipOk = `192.0.2.${randomInt(1, 255)}`;
   const nbEssais = async () => (await admin.from("essais").select("*", { count: "exact", head: true }).like("cle", "connexion:%")).count;
   const avantSucces = await nbEssais();
   let tous = true;
   for (let i = 0; i < 3; i++) tous &&= (await appeler({ action: "connexion", telephone: tel, code: "9035" }, { ip: ipOk })).statut === 200;
   verifier("ip : 3 connexions réussies ne laissent aucun essai compté", tous && (await nbEssais()) === avantSucces, `${avantSucces} -> ${await nbEssais()}`);
+
+  // (Sans IP identifiable : la passerelle locale ajoute toujours une adresse ; ce cas est couvert
+  // par ip.test.mjs, qui vérifie que choisirIp renvoie « inconnue » et non un seau commun.)
+
+  // B1 : le compte créé par la fonction porte la marque ; l'inscription publique ne peut pas
+  // réserver l'adresse technique d'un numéro.
+  const { data: liste } = await admin.auth.admin.listUsers({ perPage: 1000 });
+  const compteTel = liste.users.find((u) => u.email === `221${tel}@telephone.sama-cahier.com`);
+  verifier("B1: le compte créé par la fonction porte app_metadata.origine=acces", compteTel?.app_metadata?.origine === "acces", JSON.stringify(compteTel?.app_metadata));
+  const telSquat = numero();
+  const anonClient = createClient(url, statut.ANON_KEY, { auth: { persistSession: false } });
+  const squat = await anonClient.auth.signUp({ email: `221${telSquat}@telephone.sama-cahier.com`, password: randomBytes(12).toString("hex") });
+  verifier("B1: signUp public sur l'adresse technique refusé", Boolean(squat.error) && !squat.data?.user, JSON.stringify(squat.error?.message));
+  r = await appeler({ action: "inscription", telephone: telSquat, code: "4821", ...profil }, { ip: `198.51.100.${randomInt(1, 255)}` });
+  verifier("B1: la vraie propriétaire peut toujours s'inscrire", r.statut === 200, JSON.stringify(r).slice(0, 100));
+  const { data: ur2 } = await admin.auth.getUser(r.corps?.session?.access_token);
+  if (ur2?.user?.id) comptes.push(ur2.user.id);
+  const mailOrdinaire = await anonClient.auth.signUp({ email: `awa.${randomBytes(4).toString("hex")}@example.com`, password: randomBytes(12).toString("hex") });
+  verifier("B1: l'inscription publique ordinaire (V1) reste possible", !mailOrdinaire.error, JSON.stringify(mailOrdinaire.error?.message));
+  if (mailOrdinaire.data?.user?.id) comptes.push(mailOrdinaire.data.user.id);
 
   // Choix de l'adresse IP (fonction pure)
   const h = (o) => new Headers(o);
