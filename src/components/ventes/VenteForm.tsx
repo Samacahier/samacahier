@@ -5,6 +5,7 @@ import { createVente, updateVente, type VenteFormInput } from "@/lib/ventes/quer
 import NumberField from "@/components/ui/NumberField";
 import AjoutClientRapide from "./AjoutClientRapide";
 import type { Client, Stock, Vente } from "@/types/database";
+import ProduitPicker from "@/components/ventes/ProduitPicker";
 
 type VenteFormProps = {
   vente?: Vente;
@@ -118,21 +119,10 @@ export default function VenteForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-      <label className="flex flex-col gap-1 text-sm text-ink-muted">
+      <div className="flex flex-col gap-1 text-sm text-ink-muted">
         Produit (facultatif — vente hors catalogue sinon)
-        <select
-          value={produitId}
-          onChange={(event) => handleProduitChange(event.target.value)}
-          className={CHAMP}
-        >
-          <option value="">—</option>
-          {produits.map((produit) => (
-            <option key={produit.id} value={produit.id}>
-              {produit.nom_article}
-            </option>
-          ))}
-        </select>
-      </label>
+        <ProduitPicker produits={produits} valeur={produitId} onChange={handleProduitChange} />
+      </div>
 
       <label className="flex flex-col gap-1 text-sm text-ink-muted">
         Description

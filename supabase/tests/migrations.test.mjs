@@ -341,5 +341,22 @@ try {
 }
 await db.exec(`reset role;`);
 
+// --- Photos des produits (évolution n°2) ---------------------------------
+const bucketProduits = (await db.query(`select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'produits'`)).rows[0];
+verifier("bucket produits public, 5 Mo, sans SVG", [bucketProduits.public, Number(bucketProduits.file_size_limit), bucketProduits.allowed_mime_types.includes("image/svg+xml")], [true, 5242880, false]);
+await db.exec(`grant insert, update, delete on storage.objects to authenticated;`);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : envoie une photo dans son dossier", await tenter(`insert into storage.objects (bucket_id, name) values ('produits', '${C1}/riz.webp')`), "autorisé");
+verifier("commerçant : ne peut pas écrire chez un autre", await tenter(`insert into storage.objects (bucket_id, name) values ('produits', '${C2}/pirate.webp')`), "refusé");
+await db.exec(`select set_config('test.uid', '${C2}', false);`);
+await db.query(`delete from storage.objects where bucket_id = 'produits' and name = '${C1}/riz.webp'`);
+await db.exec(`reset role;`);
+verifier("photo protégée contre la suppression par un autre", (await db.query(`select count(*)::int n from storage.objects where name = '${C1}/riz.webp'`)).rows[0].n, 1);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : enregistre la photo sur son produit", await tenter(`update public.stocks set photo_url = 'https://x.supabase.co/storage/v1/object/public/produits/${C1}/riz.webp' where commercant_id = '${C1}'`), "autorisé");
+await db.query(`delete from storage.objects where bucket_id = 'produits' and name = '${C1}/riz.webp'`);
+await db.exec(`reset role;`);
+verifier("commerçant : supprime sa photo", (await db.query(`select count(*)::int n from storage.objects where name = '${C1}/riz.webp'`)).rows[0].n, 0);
+
 console.log(echecs === 0 ? "\nTOUS LES TESTS PASSENT" : `\n${echecs} TEST(S) EN ÉCHEC`);
 process.exit(echecs === 0 ? 0 : 1);

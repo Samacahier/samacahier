@@ -167,6 +167,7 @@ export type Database = {
           prix_vente: number | null;
           fournisseur_id: string | null;
           code_produit: string;
+          photo_url: string | null;
         };
         Insert: {
           id?: string;
@@ -183,6 +184,7 @@ export type Database = {
           fournisseur_id?: string | null;
           // Généré par le trigger stocks_set_code_produit si omis.
           code_produit?: string;
+          photo_url?: string | null;
         };
         Update: Partial<Database["public"]["Tables"]["stocks"]["Insert"]>;
         Relationships: [];
