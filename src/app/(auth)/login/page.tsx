@@ -1,31 +1,59 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { use, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import AuthShell from "@/components/auth/AuthShell";
+import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
-export default function LoginPage() {
+const MESSAGE_COMPTE_DESACTIVE = "Ce compte a été désactivé. Contactez l'administrateur.";
+
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ compte?: string }>;
+}) {
   const router = useRouter();
+  // ?compte=desactive : renvoyé par le proxy quand une session ouverte
+  // appartient à un compte désactivé. On ferme alors cette session.
+  const compteDesactive = use(searchParams).compte === "desactive";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    compteDesactive ? MESSAGE_COMPTE_DESACTIVE : null,
+  );
   const [loading, setLoading] = useState(false);
+  const [jetonCaptcha, setJetonCaptcha] = useState<string | null>(null);
+  const [cleCaptcha, setCleCaptcha] = useState(0);
+
+  useEffect(() => {
+    if (compteDesactive) void createClient().auth.signOut();
+  }, [compteDesactive]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    if (captchaActif && !jetonCaptcha) {
+      setError(MESSAGE_CAPTCHA_MANQUANT);
+      return;
+    }
     setLoading(true);
 
     const supabase = createClient();
     const { data, error: signInError } = await supabase.auth.signInWithPassword({
       email,
       password,
+      options: { captchaToken: jetonCaptcha ?? undefined },
     });
+    // Un jeton CAPTCHA ne sert qu'une fois : on en redemande un.
+    setJetonCaptcha(null);
+    setCleCaptcha((n) => n + 1);
 
     if (signInError || !data.user) {
-      setError(signInError?.message ?? "Connexion impossible.");
+      // Compte désactivé = banni dans Supabase Auth ("User is banned").
+      const banni = /banned/i.test(signInError?.message ?? "");
+      setError(banni ? MESSAGE_COMPTE_DESACTIVE : (signInError?.message ?? "Connexion impossible."));
       setLoading(false);
       return;
     }
@@ -51,7 +79,7 @@ export default function LoginPage() {
 
     if (commercant && !commercant.actif) {
       await supabase.auth.signOut();
-      setError("Ce compte a été désactivé. Contactez l'administrateur.");
+      setError(MESSAGE_COMPTE_DESACTIVE);
       setLoading(false);
       return;
     }
@@ -102,6 +130,8 @@ export default function LoginPage() {
             className="rounded-xl border border-line bg-card px-3 py-2 text-ink"
           />
         </label>
+
+        <Turnstile key={cleCaptcha} onJeton={setJetonCaptcha} />
 
         {error && <p className="text-sm text-status-impaye">{error}</p>}
 

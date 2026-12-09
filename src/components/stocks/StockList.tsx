@@ -5,6 +5,7 @@ import Modal from "@/components/ui/Modal";
 import StockForm from "./StockForm";
 import { deleteStock } from "@/lib/stocks/queries";
 import type { Fournisseur, Stock } from "@/types/database";
+import PhotoProduit from "@/components/stocks/PhotoProduit";
 
 type StockListProps = {
   stocks: Stock[];
@@ -72,11 +73,14 @@ export default function StockList({ stocks, fournisseurs }: StockListProps) {
             {stocks.map((stock) => (
               <div key={stock.id} className="rounded-2xl bg-card p-4">
                 <div className="mb-2 flex items-start justify-between gap-2">
-                  <div>
-                    <p className="font-medium text-ink">{stock.nom_article}</p>
-                    <p className="text-sm text-ink-muted">
-                      {stock.code_produit} · {stock.categorie ?? "—"}
-                    </p>
+                  <div className="flex items-center gap-3">
+                    <PhotoProduit url={stock.photo_url} nom={stock.nom_article} taille="md" />
+                    <div>
+                      <p className="font-medium text-ink">{stock.nom_article}</p>
+                      <p className="text-sm text-ink-muted">
+                        {stock.code_produit} · {stock.categorie ?? "—"}
+                      </p>
+                    </div>
                   </div>
                   <span
                     className={`shrink-0 text-sm font-medium ${
@@ -132,7 +136,12 @@ export default function StockList({ stocks, fournisseurs }: StockListProps) {
               {stocks.map((stock) => (
                 <tr key={stock.id} className="group border-b border-line">
                   <td className="py-2 text-ink-muted">{stock.code_produit}</td>
-                  <td className="py-2">{stock.nom_article}</td>
+                  <td className="py-2">
+                    <span className="flex items-center gap-3">
+                      <PhotoProduit url={stock.photo_url} nom={stock.nom_article} />
+                      {stock.nom_article}
+                    </span>
+                  </td>
                   <td className="py-2">{stock.categorie ?? "—"}</td>
                   <td
                     className={`py-2 ${

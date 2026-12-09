@@ -7,8 +7,13 @@ type ComparatifTableProps = {
   lignes: ComparatifCommercant[];
 };
 
+// Neutralise les formules de tableur (audit 2026-11-08) : un nom de commerce
+// commençant par = + - @ (ou tabulation / retour chariot) serait exécuté comme
+// formule par Excel à l'ouverture de l'export (ex. =HYPERLINK vers un site
+// tiers). On le préfixe d'une apostrophe pour qu'il reste du texte.
 function echapperCsv(valeur: string): string {
-  return `"${valeur.replace(/"/g, '""')}"`;
+  const neutralisee = /^[=+\-@\t\r]/.test(valeur) ? `'${valeur}` : valeur;
+  return `"${neutralisee.replace(/"/g, '""')}"`;
 }
 
 function telechargerCsv(lignes: ComparatifCommercant[]) {
