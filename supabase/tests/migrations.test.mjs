@@ -11,7 +11,7 @@ const db = new PGlite({ extensions: { pgcrypto } });
 await db.exec(`
   create role anon nologin; create role authenticated nologin; create role service_role nologin;
   create schema auth; create schema storage;
-  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now(), banned_until timestamptz, last_sign_in_at timestamptz);
+  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb, raw_app_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now(), last_sign_in_at timestamptz, banned_until timestamptz, email_confirmed_at timestamptz);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
   grant usage on schema auth to authenticated, anon;
   grant execute on function auth.uid() to authenticated, anon;
@@ -357,6 +357,277 @@ verifier("commerçant : enregistre la photo sur son produit", await tenter(`upda
 await db.query(`delete from storage.objects where bucket_id = 'produits' and name = '${C1}/riz.webp'`);
 await db.exec(`reset role;`);
 verifier("commerçant : supprime sa photo", (await db.query(`select count(*)::int n from storage.objects where name = '${C1}/riz.webp'`)).rows[0].n, 0);
+
+// --- Codes d'accès de l'app (connexion par numéro + code à 4 chiffres) ----
+const norm = async (t) => (await db.query(`select public.normaliser_telephone($1) n`, [t])).rows[0].n;
+for (const t of ["77 123 45 67", "+221771234567", "00221771234567", "771234567"]) {
+  verifier(`codes_acces: normalise « ${t} »`, await norm(t), "221771234567");
+}
+verifier("codes_acces: refuse un fixe (33…)", await norm("33 123 45 67"), null);
+verifier("codes_acces: refuse un numéro trop court", await norm("7712345"), null);
+
+const U1 = "40000000-0000-0000-0000-000000000001";
+const U2 = "40000000-0000-0000-0000-000000000002";
+await db.query(`insert into auth.users (id, email) values ($1, 'u1@test'), ($2, 'u2@test')`, [U1, U2]);
+const msg = async (sql, params = []) => {
+  try { await db.query(sql, params); return "ok"; } catch (e) { return e.message; }
+};
+const verif = async (tel, code) =>
+  (await db.query(`select * from public.verifier_code($1, $2)`, [tel, code])).rows[0];
+
+verifier("codes_acces: définir un code", await msg(`select public.definir_code($1, '77 123 45 67', '4829')`, [U1]), "ok");
+let r = await verif("771234567", "4829");
+verifier("codes_acces: bon code → la ligne", [r.user_id, r.doit_changer, r.erreur], [U1, false, null]);
+const hash = (await db.query(`select code_hash from public.codes_acces where user_id = $1`, [U1])).rows[0].code_hash;
+verifier("codes_acces: code_hash ≠ code en clair", hash !== "4829" && hash.startsWith("$2"), true);
+verifier("codes_acces: téléphone stocké normalisé",
+  (await db.query(`select telephone from public.codes_acces where user_id = $1`, [U1])).rows[0].telephone, "221771234567");
+
+verifier("codes_acces: 1234 refusé", await msg(`select public.definir_code($1, '771234567', '1234')`, [U1]), "code_trop_simple");
+verifier("codes_acces: 0000 refusé", await msg(`select public.definir_code($1, '771234567', '0000')`, [U1]), "code_trop_simple");
+verifier("codes_acces: 12a4 refusé", await msg(`select public.definir_code($1, '771234567', '12a4')`, [U1]), "code_invalide");
+verifier("codes_acces: 5 chiffres refusé", await msg(`select public.definir_code($1, '771234567', '48291')`, [U1]), "code_invalide");
+verifier("codes_acces: numéro invalide refusé", await msg(`select public.definir_code($1, '331234567', '4829')`, [U1]), "numero_invalide");
+verifier("codes_acces: numéro déjà lié à un autre compte", await msg(`select public.definir_code($1, '+221 77 123 45 67', '4829')`, [U2]), "numero_deja_utilise");
+verifier("codes_acces: remplacer son propre code", await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "ok");
+verifier("codes_acces: ancien code refusé après remplacement", (await verif("771234567", "4829")).erreur, "incorrect");
+verifier("codes_acces: numéro inconnu → incorrect", (await verif("781112233", "4829")).erreur, "incorrect");
+
+// Blocage : 5 erreurs → 15 min, puis 30 min à la série suivante.
+await db.query(`update public.codes_acces set essais_rates = 0, bloque_jusqu_a = null, series_bloquees = 0 where user_id = $1`, [U1]);
+for (let i = 1; i <= 5; i++) {
+  verifier(`codes_acces: mauvais code n°${i}`, (await verif("771234567", "9999")).erreur, "incorrect");
+}
+verifier("codes_acces: 6e essai (bon code) bloqué 15 min", (await verif("771234567", "5071")).erreur, "bloque:15");
+await db.query(`update public.codes_acces set bloque_jusqu_a = now() - interval '1 minute' where user_id = $1`, [U1]);
+for (let i = 1; i <= 5; i++) await verif("771234567", "9999");
+verifier("codes_acces: 2e série → 30 min", (await verif("771234567", "5071")).erreur, "bloque:30");
+await db.query(`update public.codes_acces set bloque_jusqu_a = now() - interval '1 minute' where user_id = $1`, [U1]);
+r = await verif("771234567", "5071");
+verifier("codes_acces: blocage échu → bon code accepté", [r.user_id, r.erreur], [U1, null]);
+verifier("codes_acces: succès remet les compteurs à 0",
+  (await db.query(`select essais_rates, series_bloquees from public.codes_acces where user_id = $1`, [U1])).rows[0],
+  { essais_rates: 0, series_bloquees: 0 });
+
+// Code provisoire expiré.
+await db.query(`update public.codes_acces set expire_le = now() - interval '1 hour' where user_id = $1`, [U1]);
+verifier("codes_acces: code provisoire expiré → incorrect", (await verif("771234567", "5071")).erreur, "incorrect");
+await db.query(`update public.codes_acces set expire_le = now() + interval '1 hour' where user_id = $1`, [U1]);
+verifier("codes_acces: code provisoire valide accepté", (await verif("771234567", "5071")).erreur, null);
+await db.query(`update public.codes_acces set expire_le = null where user_id = $1`, [U1]);
+
+// Suspension.
+await db.query(`update auth.users set banned_until = now() + interval '1 day' where id = $1`, [U1]);
+verifier("codes_acces: banned_until futur → suspendu", (await verif("771234567", "5071")).erreur, "suspendu");
+await db.query(`update auth.users set banned_until = null where id = $1`, [U1]);
+await db.query(`update public.commercants set actif = false where id = $1`, [U1]);
+verifier("codes_acces: commerçant inactif → suspendu", (await verif("771234567", "5071")).erreur, "suspendu");
+await db.query(`update public.commercants set actif = true where id = $1`, [U1]);
+verifier("codes_acces: réactivé → accepté", (await verif("771234567", "5071")).erreur, null);
+
+// definir_code : un compte lié garde son numéro ; compte suspendu refusé.
+verifier("codes_acces: autre numéro pour un compte déjà lié refusé",
+  await msg(`select public.definir_code($1, '761234567', '5071')`, [U1]), "numero_different");
+await db.query(`update public.commercants set actif = false where id = $1`, [U1]);
+verifier("codes_acces: definir_code refuse un commerçant inactif",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "suspendu");
+await db.query(`update public.commercants set actif = true where id = $1`, [U1]);
+await db.query(`update auth.users set banned_until = now() + interval '1 day' where id = $1`, [U1]);
+verifier("codes_acces: definir_code refuse un compte banni",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "suspendu");
+await db.query(`update auth.users set banned_until = null where id = $1`, [U1]);
+verifier("codes_acces: definir_code même numéro ok",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U1]), "ok");
+
+// reserver_essai : limite par clé et par fenêtre, atomique.
+const reserver = async (cle, lim, fen) =>
+  (await db.query(`select public.reserver_essai($1, $2, $3::interval) ok`, [cle, lim, fen])).rows[0].ok;
+let dernier = true;
+for (let i = 1; i <= 20; i++) dernier = await reserver("iphash", 20, "1 hour");
+verifier("codes_acces: 20 essais tolérés", dernier, true);
+verifier("codes_acces: 21e essai refusé", await reserver("iphash", 20, "1 hour"), false);
+verifier("codes_acces: essai refusé non enregistré",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'iphash'`)).rows[0].n, 20);
+verifier("codes_acces: autre clé non touchée", await reserver("autre", 20, "1 hour"), true);
+await db.query(`update public.essais set le = now() - interval '2 hours' where cle = 'iphash'`);
+verifier("codes_acces: fenêtre respectée (lignes de 2 h ignorées)", await reserver("iphash", 20, "1 hour"), true);
+verifier("codes_acces: fenêtre plus large les compte encore", await reserver("iphash", 20, "3 hours"), false);
+await db.query(`update public.essais set le = now() - interval '2 days' where cle = 'autre'`);
+await reserver("iphash", 20, "1 hour");
+verifier("codes_acces: lignes de plus d'un jour purgées",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'autre'`)).rows[0].n, 0);
+// Appels parallèles : jamais plus que la limite.
+const parallele = await Promise.all(Array.from({ length: 10 }, () => reserver("para", 3, "1 hour")));
+verifier("codes_acces: appels parallèles limités à 3", parallele.filter(Boolean).length, 3);
+// liberer_essai : supprime une seule ligne (la plus récente).
+await db.query(`select public.liberer_essai('para')`);
+verifier("codes_acces: liberer_essai retire une ligne",
+  (await db.query(`select count(*)::int n from public.essais where cle = 'para'`)).rows[0].n, 2);
+verifier("codes_acces: essai libéré réutilisable", await reserver("para", 3, "1 hour"), true);
+verifier("codes_acces: puis de nouveau plein", await reserver("para", 3, "1 hour"), false);
+
+// Droits : seules les fonctions serveur (service_role) touchent aux codes.
+for (const role of ["anon", "authenticated"]) {
+  await db.exec(`set role ${role};`);
+  verifier(`codes_acces: ${role} ne lit pas la table`, (await msg(`select * from public.codes_acces`)).includes("permission denied"), true);
+  verifier(`codes_acces: ${role} ne lit pas essais`, (await msg(`select * from public.essais`)).includes("permission denied"), true);
+  for (const appel of [
+    `public.verifier_code('771234567', '5071')`,
+    `public.definir_code('${U1}', '771234567', '5071')`,
+    `public.reserver_essai('x', 1, '1 hour')`,
+    `public.liberer_essai('x')`,
+  ]) {
+    verifier(`codes_acces: ${role} ne peut pas exécuter ${appel.split("(")[0]}`, (await msg(`select ${appel}`)).includes("permission denied"), true);
+  }
+  await db.exec(`reset role;`);
+}
+await db.exec(`set role service_role;`);
+verifier("codes_acces: service_role exécute verifier_code", (await verif("771234567", "5071")).erreur, null);
+await db.exec(`reset role;`);
+
+// --- Réinitialisation du code par un admin -------------------------------
+const reinit = (u, liberer = false) =>
+  db.query(`select * from public.admin_reinitialiser_code($1, $2)`, [u, liberer]);
+
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("codes_acces admin: non-admin refusé", await msg(`select public.admin_reinitialiser_code('${U1}')`), "interdit");
+await db.exec(`reset role;`);
+await db.exec(`set role anon;`);
+verifier("codes_acces admin: anon refusé",
+  (await msg(`select public.admin_reinitialiser_code('${U1}')`)).includes("permission denied"), true);
+await db.exec(`reset role;`);
+
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}')`), "aucun_code");
+const codesGeneres = new Set();
+for (let i = 0; i < 40; i++) {
+  codesGeneres.add((await reinit(U1)).rows[0].code);
+}
+await db.exec(`reset role;`);
+verifier("codes_acces admin: codes de 4 chiffres, jamais trop simples",
+  [...codesGeneres].every((c) => /^[0-9]{4}$/.test(c) && !["0000", "1111", "1234", "4321", "2580", "0123", "9876", "9999"].includes(c)), true);
+verifier("codes_acces admin: codes variés", codesGeneres.size > 10, true);
+
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+const premier = (await reinit(U1)).rows[0];
+const prov = premier.code;
+const telReinit = premier.telephone;
+verifier("codes_acces admin: téléphone renvoyé = numéro lié", telReinit, "221771234567");
+await db.exec(`reset role;`);
+const l = (await db.query(`select expire_le > now() + interval '23 hours' and expire_le <= now() + interval '24 hours' ok from public.codes_acces where user_id = $1`, [U1])).rows[0];
+verifier("codes_acces admin: valable 24 h avant son premier usage", l.ok, true);
+r = await verif("771234567", prov);
+verifier("codes_acces admin: code provisoire → doit_changer", [r.user_id, r.doit_changer, r.erreur], [U1, true, null]);
+verifier("codes_acces admin: renvoie le numéro lié au compte", (await db.query(`select telephone from public.codes_acces where user_id = $1`, [U1])).rows[0].telephone, telReinit);
+await db.query(`update public.codes_acces set essais_rates = 3, series_bloquees = 2, bloque_jusqu_a = now() + interval '1 hour' where user_id = $1`, [U1]);
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+const prov2 = (await reinit(U1)).rows[0].code;
+await db.exec(`reset role;`);
+verifier("codes_acces admin: remet les compteurs et le blocage à zéro",
+  (await db.query(`select essais_rates, series_bloquees, bloque_jusqu_a from public.codes_acces where user_id = $1`, [U1])).rows[0],
+  { essais_rates: 0, series_bloquees: 0, bloque_jusqu_a: null });
+verifier("codes_acces admin: ancien code provisoire remplacé", prov === prov2 || (await verif("771234567", prov)).erreur === "incorrect", true);
+await db.query(`update public.codes_acces set expire_le = now() - interval '1 minute' where user_id = $1`, [U1]);
+verifier("codes_acces admin: provisoire expiré → incorrect", (await verif("771234567", prov2)).erreur, "incorrect");
+
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+const lib = (await reinit(U1, true)).rows[0];
+verifier("codes_acces admin: libérer le numéro → code null, numéro lié", [lib.code, lib.telephone], [null, "221771234567"]);
+await db.exec(`reset role;`);
+verifier("codes_acces admin: ligne supprimée",
+  (await db.query(`select count(*)::int n from public.codes_acces where user_id = $1`, [U1])).rows[0].n, 0);
+verifier("codes_acces admin: numéro repris par un autre compte",
+  await msg(`select public.definir_code($1, '771234567', '5071')`, [U2]), "ok");
+
+
+// --- Durcissement (relecture sécurité) -----------------------------------
+// B1 : l'adresse technique n'est créable que par la fonction « acces ».
+const TECH = "221770001122@telephone.sama-cahier.com";
+verifier("B1: inscription publique sur l'adresse technique refusée",
+  (await msg(`insert into auth.users (id, email) values (gen_random_uuid(), '${TECH}')`)).includes("email_reserve"), true);
+verifier("B1: casse différente refusée aussi",
+  (await msg(`insert into auth.users (id, email) values (gen_random_uuid(), '221770001122@Telephone.Sama-Cahier.com')`)).includes("email_reserve"), true);
+verifier("B1: métadonnées utilisateur forgées ne suffisent pas",
+  (await msg(`insert into auth.users (id, email, raw_user_meta_data) values (gen_random_uuid(), '${TECH}', '{"origine":"acces"}'::jsonb)`)).includes("email_reserve"), true);
+verifier("B1: la fonction serveur (app_metadata.origine=acces) peut la créer",
+  await msg(`insert into auth.users (id, email, raw_app_meta_data) values ('30000000-0000-0000-0000-0000000000a1', '${TECH}', '{"origine":"acces"}'::jsonb)`), "ok");
+verifier("B1: changer son e-mail vers une adresse technique refusé",
+  (await msg(`update auth.users set email = '221770009999@telephone.sama-cahier.com' where id = '${U2}'`)).includes("email_reserve"), true);
+verifier("B1: un e-mail ordinaire reste libre",
+  await msg(`insert into auth.users (id, email) values (gen_random_uuid(), 'awa@gmail.com')`), "ok");
+verifier("B1: mise à jour sans changement d'e-mail d'un compte technique ok",
+  await msg(`update auth.users set email = email, last_sign_in_at = now() where id = '30000000-0000-0000-0000-0000000000a1'`), "ok");
+
+// I3 : liste de codes refusés élargie.
+for (const c of ["1212", "1122", "2000", "1990", "2024", "1004", "0852", "1313", "6969", "2468", "1357", "0101", "7777", "1010"]) {
+  verifier(`I3: ${c} refusé`, (await db.query(`select public.code_trop_simple($1) r`, [c])).rows[0].r, true);
+}
+for (const c of ["4829", "5071", "7391", "8264", "1856"]) {
+  verifier(`I3: ${c} accepté`, (await db.query(`select public.code_trop_simple($1) r`, [c])).rows[0].r, false);
+}
+
+// I1 : un numéro inconnu est bloqué exactement comme un numéro connu.
+const inconnu = "761230000";
+for (let i = 1; i <= 5; i++) {
+  verifier(`I1: numéro inconnu, essai n°${i}`, (await verif(inconnu, "5071")).erreur, "incorrect");
+}
+verifier("I1: numéro inconnu bloqué 15 min comme un numéro inscrit", (await verif(inconnu, "5071")).erreur, "bloque:15");
+await db.query(`update public.essais set le = now() - interval '16 minutes' where cle like 'echec:%'`);
+verifier("I1: après 15 min un essai est de nouveau possible", (await verif(inconnu, "5071")).erreur, "incorrect");
+verifier("I1: aucun numéro en clair dans essais",
+  (await db.query(`select count(*)::int n from public.essais where cle like '%761230000%' or cle like '%221761230000%'`)).rows[0].n, 0);
+
+// I1 : « suspendu » n'est annoncé qu'avec le bon code.
+await db.query(`delete from public.codes_acces where user_id = $1`, [U2]);
+await db.query(`select public.definir_code($1, '772223344', '8264')`, [U2]);
+await db.query(`update auth.users set banned_until = now() + interval '1 day' where id = $1`, [U2]);
+verifier("I1: compte suspendu + mauvais code → incorrect (rien révélé)", (await verif("772223344", "1856")).erreur, "incorrect");
+verifier("I1: compte suspendu + bon code → suspendu", (await verif("772223344", "8264")).erreur, "suspendu");
+await db.query(`update auth.users set banned_until = null where id = $1`, [U2]);
+await db.query(`update public.codes_acces set essais_rates = 0, series_bloquees = 0, dernier_echec_le = null where user_id = $1`, [U2]);
+
+// I2 : la série de blocages retombe à zéro après 24 h sans erreur.
+for (let i = 0; i < 5; i++) await verif("772223344", "1856");
+verifier("I2: 5 erreurs → bloqué 15 min", (await verif("772223344", "8264")).erreur, "bloque:15");
+await db.query(`update public.codes_acces set bloque_jusqu_a = now() - interval '1 minute' where user_id = $1`, [U2]);
+for (let i = 0; i < 5; i++) await verif("772223344", "1856");
+verifier("I2: 2e série → 30 min", (await verif("772223344", "8264")).erreur, "bloque:30");
+await db.query(`update public.codes_acces set bloque_jusqu_a = now() - interval '1 minute', dernier_echec_le = now() - interval '25 hours' where user_id = $1`, [U2]);
+for (let i = 0; i < 5; i++) await verif("772223344", "1856");
+verifier("I2: 25 h sans erreur → la série repart à 15 min", (await verif("772223344", "8264")).erreur, "bloque:15");
+await db.query(`update public.codes_acces set bloque_jusqu_a = null, essais_rates = 0, series_bloquees = 0, dernier_echec_le = null where user_id = $1`, [U2]);
+
+// I5 : code provisoire = 10 minutes après son premier usage ; le vrai code l'annule.
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+const provI5 = (await reinit(U2)).rows[0].code;
+await db.exec(`reset role;`);
+r = await verif("772223344", provI5);
+verifier("I5: provisoire accepté, doit_changer", [r.user_id, r.doit_changer, r.erreur], [U2, true, null]);
+verifier("I5: ne vaut plus que ~10 min après le premier usage",
+  (await db.query(`select expire_le <= now() + interval '10 minutes' and expire_le > now() + interval '9 minutes' ok from public.codes_acces where user_id = $1`, [U2])).rows[0].ok, true);
+verifier("I5: reste utilisable dans la fenêtre (redémarrage de l'app)", (await verif("772223344", provI5)).erreur, null);
+await db.query(`select public.definir_code($1, '772223344', '8264')`, [U2]);
+verifier("I5: choisir son code supprime l'échéance",
+  (await db.query(`select doit_changer, expire_le from public.codes_acces where user_id = $1`, [U2])).rows[0], { doit_changer: false, expire_le: null });
+
+// I6 : le journal admin est écrit par la fonction (même transaction), sans code.
+await db.query(`delete from public.admin_logs`);
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+const codeJournal = (await reinit(U2)).rows[0].code;
+await db.exec(`reset role;`);
+let journal = (await db.query(`select admin_id, action, detail from public.admin_logs`)).rows;
+verifier("I6: une ligne de journal pour la réinitialisation", [journal.length, journal[0]?.action, journal[0]?.admin_id], [1, "reinitialisation_code", ADMIN]);
+verifier("I6: le code n'apparaît pas dans le journal", JSON.stringify(journal).includes(codeJournal), false);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+await msg(`select public.admin_reinitialiser_code('${U2}')`);
+await db.exec(`reset role;`);
+verifier("I6: un refus (non-admin) ne journalise rien",
+  (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n, 1);
+await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
+await reinit(U2, true);
+await db.exec(`reset role;`);
+verifier("I6: la libération du numéro est journalisée aussi",
+  (await db.query(`select count(*)::int n from public.admin_logs where action = 'liberation_numero'`)).rows[0].n, 1);
 
 console.log(echecs === 0 ? "\nTOUS LES TESTS PASSENT" : `\n${echecs} TEST(S) EN ÉCHEC`);
 process.exit(echecs === 0 ? 0 : 1);

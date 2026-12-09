@@ -11,6 +11,8 @@ const LIBELLES_ACTION: Record<string, string> = {
   maintenance_activee: "Maintenance activée",
   maintenance_desactivee: "Maintenance désactivée",
   correction_infos: "Correction d'infos",
+  reinitialisation_code: "Code de l'app réinitialisé",
+  liberation_numero: "Numéro libéré",
 };
 
 export default async function AdminJournalPage({

@@ -10,6 +10,8 @@ const LIBELLES_ACTION: Record<string, string> = {
   maintenance_activee: "Maintenance activée",
   maintenance_desactivee: "Maintenance désactivée",
   correction_infos: "Infos corrigées",
+  reinitialisation_code: "Code de l'app réinitialisé",
+  liberation_numero: "Numéro libéré",
 };
 
 function formaterDateRelative(dateIso: string): string {

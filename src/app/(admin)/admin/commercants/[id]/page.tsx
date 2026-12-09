@@ -5,6 +5,7 @@ import { getDashboardStats } from "@/lib/dashboard/queries";
 import StatCard from "@/components/dashboard/StatCard";
 import CommercantToggleActif from "@/components/admin/CommercantToggleActif";
 import CommercantSendEmail from "@/components/admin/CommercantSendEmail";
+import CommercantCodeApp from "@/components/admin/CommercantCodeApp";
 import CommercantAvatar from "@/components/admin/CommercantAvatar";
 
 export default async function CommercantDetailPage({
@@ -77,6 +78,10 @@ export default async function CommercantDetailPage({
         <div className="rounded-2xl bg-card p-4">
           <h2 className="mb-3 font-semibold text-ink">Envoyer un email</h2>
           <CommercantSendEmail commercantId={id} />
+        </div>
+        <div className="rounded-2xl bg-card p-4">
+          <h2 className="mb-3 font-semibold text-ink">Code de l&apos;app</h2>
+          <CommercantCodeApp commercantId={id} />
         </div>
       </div>
     </main>

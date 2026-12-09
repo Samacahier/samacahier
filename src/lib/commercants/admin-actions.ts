@@ -94,3 +94,63 @@ export async function sendCommercantEmail(commercantId: string, objet: string, m
 
   return envoyerEmail({ to: [data.user.email], subject: objet, html });
 }
+
+export type ReinitialisationCode = {
+  error: string | null;
+  code?: string;
+  telephone?: string; // numéro lié à l'app, 221XXXXXXXXX
+  whatsappUrl?: string;
+};
+
+// Réinitialise le code de l'app d'un commerçant : code provisoire de 4
+// chiffres valable 24 h, renvoyé une seule fois (jamais journalisé ni
+// stocké en clair). Journal : écrit par la fonction SQL, sans le code.
+export async function reinitialiserCodeApp(commercantId: string): Promise<ReinitialisationCode> {
+  const { error: erreurAuth, adminId } = await verifierAdmin();
+  if (erreurAuth || !adminId) return { error: erreurAuth };
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("admin_reinitialiser_code", {
+    p_user_id: commercantId,
+    p_liberer_numero: false,
+  });
+  if (error) {
+    return {
+      error:
+        error.message === "aucun_code"
+          ? "Ce commerçant n'a pas encore utilisé l'application."
+          : "Impossible de réinitialiser le code.",
+    };
+  }
+  const ligne = data?.[0];
+  if (!ligne?.code || !ligne.telephone) return { error: "Impossible de réinitialiser le code." };
+
+// Le journal est écrit par la fonction SQL elle-même (même transaction).
+  const message = `Bonjour, voici votre code provisoire Sama Cahier : ${ligne.code}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
+  const whatsappUrl = `https://wa.me/${ligne.telephone}?text=${encodeURIComponent(message)}`;
+
+  return { error: null, code: ligne.code, telephone: ligne.telephone, whatsappUrl };
+}
+
+// Libère le numéro d'un commerçant (supprime son code) : il pourra
+// réutiliser ce numéro avec un nouveau compte.
+export async function libererNumeroApp(commercantId: string) {
+  const { error: erreurAuth, adminId } = await verifierAdmin();
+  if (erreurAuth || !adminId) return { error: erreurAuth };
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("admin_reinitialiser_code", {
+    p_user_id: commercantId,
+    p_liberer_numero: true,
+  });
+  if (error) {
+    return {
+      error:
+        error.message === "aucun_code"
+          ? "Ce commerçant n'a pas encore utilisé l'application."
+          : "Impossible de libérer le numéro.",
+    };
+  }
+
+  return { error: null };
+}
