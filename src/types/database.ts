@@ -347,7 +347,7 @@ export type Database = {
         Returns: undefined;
       };
       // Voir migration 20261108140000_admin_rapports_agreges.
-      // Voir migration 20261110090000_fix_failles_moyennes (service_role).
+      // Voir migration 20261209194940_fix_failles_moyennes (service_role).
       reserver_notification_inscription: {
         Args: { p_id: string };
         Returns: { nom_commerce: string; activite: string | null }[];

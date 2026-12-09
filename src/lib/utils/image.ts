@@ -1,5 +1,5 @@
 // Règles des images envoyées (logo du commerce, avatar admin) — alignées sur
-// la limite des buckets Supabase (migration 20261110100000) pour afficher un
+// la limite des buckets Supabase (migration 20261209195029) pour afficher un
 // message clair AVANT l'envoi, au lieu d'un refus silencieux.
 export const TYPES_IMAGE_ACCEPTES = [
   "image/jpeg",

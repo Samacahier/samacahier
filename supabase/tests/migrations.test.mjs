@@ -235,7 +235,7 @@ verifier("admin désactive un commerçant", await tenter(`update public.commerca
 verifier("admin réactive un commerçant", await tenter(`update public.commercants set actif = true where id = '${C1}'`), "autorisé");
 await db.exec(`reset role;`);
 
-// --- Failles moyennes (audit 2026-11-08, migration 20261110090000) ------
+// --- Failles moyennes (audit 2026-11-08, migration 20261209194940) ------
 // a) Lien caisse/créance vers la vente d'un AUTRE commerçant : refusé.
 const venteC2 = (
   await db.query(`insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C2}', 'vente B', 100, 100) returning id`)
@@ -272,7 +272,7 @@ verifier("compte ancien : pas de notification", resaAncien.length, 0);
 // Nettoyage : ces ventes de test ne doivent pas fausser les totaux vérifiés plus bas.
 await db.query(`delete from public.ventes where id in ($1, $2)`, [venteC1, venteC2]);
 
-// --- Améliorations V1 (migration 20261110100000) ------------------------
+// --- Améliorations V1 (migration 20261209195029) ------------------------
 // Montants négatifs refusés pour toute nouvelle saisie.
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 verifier("vente à montant négatif", await tenter(
