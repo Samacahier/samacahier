@@ -1,7 +1,7 @@
 -- Performance RLS : auth.uid() doit être écrit (select auth.uid()) pour être
 -- évalué une seule fois par requête et non une fois par ligne (même règle que
 -- la migration 20261108150000). Les policies de vente_lignes (déjà en
--- production) et d'operations_appliquees étaient restées à l'ancienne forme.
+-- production) étaient restées à l'ancienne forme.
 -- Même logique d'accès, seule l'écriture change.
 alter policy "vente_lignes_select" on public.vente_lignes
   using (commercant_id = (select auth.uid()) or public.is_admin());
@@ -21,6 +21,3 @@ alter policy "vente_lignes_update" on public.vente_lignes
 
 alter policy "vente_lignes_delete" on public.vente_lignes
   using (commercant_id = (select auth.uid()) or public.is_admin());
-
-alter policy "operations_appliquees_select" on public.operations_appliquees
-  using (commercant_id = (select auth.uid()));
