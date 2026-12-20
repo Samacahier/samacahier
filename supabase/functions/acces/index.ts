@@ -79,7 +79,26 @@ async function ouvrirSession(userId: string) {
   return { access_token: data.session.access_token, refresh_token: data.session.refresh_token };
 }
 
+// Un seul téléphone par compte : lie ce téléphone ou le refuse. `reponse` non nul = on s'arrête là.
+// `nouveau` : ce téléphone vient d'être lié, les anciennes sessions doivent être coupées.
+async function verifierAppareil(userId: string, c: Corps): Promise<{ reponse: Response | null; nouveau: boolean }> {
+  const { data, error } = await admin.rpc("lier_appareil", {
+    p_user_id: userId,
+    p_appareil_id: texte(c.appareil_id),
+    p_modele: texte(c.modele).slice(0, 60),
+  });
+  if (error) {
+    return { reponse: error.message === "appareil_requis" ? erreur("appareil_requis", 400) : erreur("erreur_serveur", 500), nouveau: false };
+  }
+  if (data === "autre_appareil") return { reponse: erreur("autre_appareil", 403), nouveau: false };
+  return { reponse: null, nouveau: data === "lie" };
+}
+
+const FORME_APPAREIL = /^[A-Za-z0-9-]{8,64}$/;
+
 async function inscription(c: Corps, req: Request): Promise<Response> {
+  // Un compte naît lié à un téléphone : sans identifiant, on ne crée rien.
+  if (!FORME_APPAREIL.test(texte(c.appareil_id))) return erreur("appareil_requis", 400);
   // Sans IP identifiable, on refuse la création de comptes (pas de frein possible).
   const ipHash = await empreinteIp(req);
   if (!ipHash) return erreur("trop_de_demandes", 429);
@@ -119,6 +138,8 @@ async function inscription(c: Corps, req: Request): Promise<Response> {
   try {
     const { error: errCode } = await admin.rpc("definir_code", { p_user_id: userId, p_telephone: tel, p_code: code });
     if (errCode) return erreurDefinirCode(errCode);
+    const app = await verifierAppareil(userId, c);
+    if (app.reponse) return app.reponse; // le compte tout neuf est supprimé par le « finally »
     const session = await ouvrirSession(userId);
     if (!session) return erreur("erreur_serveur", 500);
     reussi = true;
@@ -155,6 +176,12 @@ async function connexion(c: Corps, req: Request): Promise<Response> {
   if (e === "suspendu") return erreur("suspendu", 403);
   if (e || !ligne.user_id) return erreur("erreur_serveur", 500);
 
+  // Le code est bon : on vérifie le téléphone (jamais avant, pour ne rien révéler à qui devine).
+  const app = await verifierAppareil(ligne.user_id, c);
+  if (app.reponse) return app.reponse;
+  // Téléphone tout juste lié (premier ou après « délier ») : les anciennes sessions ne valent plus rien.
+  if (app.nouveau) await admin.rpc("couper_sessions", { p_user_id: ligne.user_id });
+
   if (cleIp) await admin.rpc("liberer_essai", { p_cle: cleIp });
   const session = await ouvrirSession(ligne.user_id);
   if (!session) return erreur("erreur_serveur", 500);
@@ -167,6 +194,13 @@ async function definirCode(c: Corps, req: Request): Promise<Response> {
   const { data, error } = await admin.auth.getUser(jeton);
   if (error || !data.user) return erreur("non_connecte", 401);
 
+  // Session d'un autre téléphone (lien reçu par email, ancien compte) : refusée, et cette session seule est coupée.
+  const app = await verifierAppareil(data.user.id, c);
+  if (app.reponse) {
+    if (app.reponse.status === 403) await admin.auth.admin.signOut(jeton, "local").catch(() => {});
+    return app.reponse;
+  }
+
   // Frein : lier un numéro n'a pas de preuve de possession (pas de SMS), donc on limite.
   const ipHash = await empreinteIp(req);
   if (ipHash && !(await reserver(`definir:${ipHash}`, 20, "1 hour"))) return erreur("trop_de_demandes", 429);
@@ -178,6 +212,24 @@ async function definirCode(c: Corps, req: Request): Promise<Response> {
     p_code: texte(c.code),
   });
   if (errCode) return erreurDefinirCode(errCode);
+  return json({ ok: true });
+}
+
+// « Délier » : libère le compte depuis le téléphone lié (jeton de sa session). Toutes les sessions sont coupées.
+async function delier(c: Corps, req: Request): Promise<Response> {
+  const jeton = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!jeton) return erreur("non_connecte", 401);
+  const { data, error } = await admin.auth.getUser(jeton);
+  if (error || !data.user) return erreur("non_connecte", 401);
+  if (!(await reserver(`delier-user:${data.user.id}`, 5, "1 hour"))) return erreur("trop_de_demandes", 429);
+
+  const { data: libre, error: errDelier } = await admin.rpc("delier_appareil", {
+    p_user_id: data.user.id,
+    p_appareil_id: texte(c.appareil_id),
+  });
+  if (errDelier) return erreur("erreur_serveur", 500);
+  if (libre !== true) return erreur("autre_appareil", 403);
+  await admin.rpc("couper_sessions", { p_user_id: data.user.id });
   return json({ ok: true });
 }
 
@@ -227,6 +279,7 @@ Deno.serve(async (req) => {
       case "connexion": return await connexion(corps, req);
       case "definir-code": return await definirCode(corps, req);
       case "code-oublie-email": return await codeOublieEmail(corps, req);
+      case "delier": return await delier(corps, req);
       default: return erreur("requete_invalide", 400);
     }
   } catch {
