@@ -2,6 +2,7 @@ const LIENS_PRODUIT = [
   { href: "#fonctionnalites", label: "Fonctionnalités" },
   { href: "/register", label: "Créer un compte" },
   { href: "/login", label: "Se connecter" },
+  { href: "/confidentialite", label: "Confidentialité" },
 ];
 
 export default function Footer() {
