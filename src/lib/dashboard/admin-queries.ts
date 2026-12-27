@@ -48,6 +48,12 @@ export type AdminKpis = {
   nouveauxInscrits7j: number;
   inactifs14j: number;
   inscriptionsParJour: { date: string; count: number }[];
+  actives14j: number;
+  jamaisVendu: number;
+  suspendus: number;
+  nouveaux30j: number;
+  // Entre 0 et 1 ; null si aucune boutique n'était active le mois précédent.
+  retention: number | null;
 };
 
 // KPIs de la Vue d'ensemble, agrégés par Postgres (fonction SQL admin_kpis,
@@ -72,12 +78,25 @@ export async function getAdminKpis(): Promise<AdminKpis> {
       date: jour.date,
       count: Number(jour.count),
     })),
+    actives14j: Number(data.actives_14j),
+    jamaisVendu: Number(data.jamais_vendu),
+    suspendus: Number(data.suspendus),
+    nouveaux30j: Number(data.nouveaux_30j),
+    retention: data.retention === null || data.retention === undefined ? null : Number(data.retention),
   };
 }
 
-// Boutiques les plus récemment actives (tri par dernière activité de
-// admin_boutiques). Aucun montant par boutique.
-export async function listTopCommercants(nombre: number): Promise<BoutiqueListe[]> {
-  const { boutiques } = await listBoutiquesPage({ page: 1, pageSize: nombre });
-  return boutiques;
+export type DerniereInscription = { id: string; nomCommerce: string; creeLe: string };
+
+// Dernières boutiques inscrites (Vue d'ensemble) : des noms, donc
+// boutiques.voir ; la page ne l'appelle pas pour l'Analyste.
+export async function listDernieresInscriptions(nombre: number): Promise<DerniereInscription[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("admin_dernieres_inscriptions", { p_limite: nombre });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((ligne) => ({
+    id: ligne.id,
+    nomCommerce: ligne.nom_commerce,
+    creeLe: ligne.cree_le,
+  }));
 }

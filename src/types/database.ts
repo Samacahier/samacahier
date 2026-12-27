@@ -439,6 +439,11 @@ export type Database = {
         Args: { p_ids: string[] | null };
         Returns: { id: string; nom_commerce: string }[];
       };
+      // Voir migration 20261226150000_admin_kpis_v2 (boutiques.voir).
+      admin_dernieres_inscriptions: {
+        Args: { p_limite?: number };
+        Returns: { id: string; nom_commerce: string; cree_le: string }[];
+      };
       admin_definir_actif: {
         Args: { p_id: string; p_actif: boolean; p_motif: string };
         Returns: boolean;
@@ -521,6 +526,13 @@ export type AdminKpisSql = {
   nouveaux_inscrits_7j: number;
   inactifs_14j: number;
   inscriptions_par_jour: { date: string; count: number }[] | null;
+  // Ajouts 20261226150000 (comptes de l'équipe exclus de tous les compteurs).
+  actives_14j: number;
+  jamais_vendu: number;
+  suspendus: number;
+  nouveaux_30j: number;
+  // Part entre 0 et 1 (4 décimales) ; null si aucune boutique active le mois précédent.
+  retention: number | null;
 };
 
 export type Profile = Database["public"]["Tables"]["profiles"]["Row"];
