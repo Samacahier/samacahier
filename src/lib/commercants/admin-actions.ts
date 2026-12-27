@@ -25,8 +25,15 @@ export async function toggleCommercantActif(commercantId: string, actif: boolean
     p_actif: actif,
     p_motif: motifNet,
   });
+  // Tout refus de la base arrête ici : le compte Auth n'est jamais banni.
   if (error) {
     if (error.code === "22023") return { error: MESSAGE_MOTIF_REQUIS };
+    if (error.code === "42501") {
+      return {
+        error:
+          "Action refusée : votre propre compte et ceux de l'équipe admin ne se suspendent pas depuis la fiche boutique.",
+      };
+    }
     if (error.code === "P0002") return { error: "Boutique introuvable." };
     return { error: "Impossible de modifier le statut du compte." };
   }

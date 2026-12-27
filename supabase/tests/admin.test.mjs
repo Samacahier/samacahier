@@ -335,8 +335,11 @@ verifier("admin_ca_par_commercant : autorisation expirée, montant masqué", awa
 // Liste des boutiques : aucune colonne d'argent, la vue qui exposait les soldes a disparu.
 verifier("vue admin_commercants_overview supprimée", (await db.query(`select to_regclass('public.admin_commercants_overview') v`)).rows[0].v, null);
 verifier("admin_commercants_liste remplacée par admin_boutiques", (await db.query(`select count(*)::int n from pg_proc where proname = 'admin_commercants_liste'`)).rows[0].n, 0);
+// Les comptes de l'équipe (fiche créée par handle_new_user) ne sont pas des boutiques.
+const nbVraiesBoutiques = (await db.query(`select count(*)::int n from public.commercants where id not in (select user_id from public.equipe_admin)`)).rows[0].n;
+verifier("jeu de test : des fiches de membres existent", nbVraiesBoutiques < nbBoutiques, true);
 const liste = await comme(db, SUPPORT, `select * from public.admin_boutiques(null, 'tous', 100, 0)`);
-verifier("liste : toutes les boutiques", [liste.length, Number(liste[0].nb_total)], [nbBoutiques, nbBoutiques]);
+verifier("liste : toutes les boutiques, sans les membres", [liste.length, Number(liste[0].nb_total)], [nbVraiesBoutiques, nbVraiesBoutiques]);
 verifier("liste : recherche par nom", (await comme(db, SUPPORT, `select nom_commerce from public.admin_boutiques('A2', 'tous', 10, 0)`)).map((r) => r.nom_commerce), ["A2"]);
 verifier("liste : filtre suspendue", (await comme(db, SUPPORT, `select id from public.admin_boutiques(null, 'suspendue', 10, 0)`)).map((r) => r.id), [BOUT_B]);
 verifier("liste : % cherché littéralement", (await comme(db, SUPPORT, `select count(*)::int n from public.admin_boutiques('%', 'tous', 10, 0)`))[0].n, 0);
@@ -388,11 +391,11 @@ const ACTIVITE = `greatest(
   (select max(x.created_at) from public.depenses x where x.commercant_id = c.id),
   (select max(x.created_at) from public.caisse x where x.commercant_id = c.id))`;
 const attendu = {
-  tous: await compter(`select count(*)::int n from public.commercants`),
-  suspendue: await compter(`select count(*)::int n from public.commercants where not actif`),
-  jamais_vendu: await compter(`select count(*)::int n from public.commercants c where not exists (select 1 from public.ventes v where v.commercant_id = c.id)`),
-  inactive_14j: await compter(`select count(*)::int n from public.commercants c where coalesce(${ACTIVITE}, c.created_at) < now() - interval '14 days'`),
-  active: await compter(`select count(*)::int n from public.commercants c where c.actif and coalesce(${ACTIVITE}, c.created_at) >= now() - interval '14 days'`),
+  tous: await compter(`select count(*)::int n from public.commercants c where true and c.id not in (select user_id from public.equipe_admin)`),
+  suspendue: await compter(`select count(*)::int n from public.commercants c where not actif and c.id not in (select user_id from public.equipe_admin)`),
+  jamais_vendu: await compter(`select count(*)::int n from public.commercants c where not exists (select 1 from public.ventes v where v.commercant_id = c.id) and c.id not in (select user_id from public.equipe_admin)`),
+  inactive_14j: await compter(`select count(*)::int n from public.commercants c where coalesce(${ACTIVITE}, c.created_at) < now() - interval '14 days' and c.id not in (select user_id from public.equipe_admin)`),
+  active: await compter(`select count(*)::int n from public.commercants c where c.actif and coalesce(${ACTIVITE}, c.created_at) >= now() - interval '14 days' and c.id not in (select user_id from public.equipe_admin)`),
 };
 verifier("jeu de test : plus de 1000 boutiques", attendu.tous > 1500, true);
 
@@ -514,6 +517,29 @@ verifier("réinitialisation : une ligne, avec motif", [await compter(`select cou
 await comme(db, SUPPORT, `select * from public.admin_reinitialiser_code($1, true, $2)`, [M(30), "Numéro réattribué"]);
 verifier("libération : une ligne, avec motif", (await db.query(`select action, motif from public.admin_logs order by created_at desc, id desc limit 1`)).rows[0], { action: "liberation_numero", motif: "Numéro réattribué" });
 verifier("admin_reinitialiser_code : rôle anon refusé (3 arguments)", await enAnon(`select * from public.admin_reinitialiser_code('${M(30)}', false, 'Code oublié')`), "42501");
+
+// Comptes de l'équipe : jamais suspendus depuis l'écran boutiques, jamais listés.
+const etatDe = async (id) => (await db.query(`select actif from public.commercants where id = $1`, [id])).rows[0]?.actif;
+await db.exec(`insert into public.commercants (id, nom_commerce) values ('${ANCIEN}', 'Fiche super admin'), ('${SUPPORT}', 'Fiche support') on conflict (id) do nothing`);
+const avantEquipe = [await etatDe(ANCIEN), await etatDe(SUPPORT)];
+verifier("équipe : support ne suspend pas un super admin", await tenter(SUPPORT, `select public.admin_definir_actif('${ANCIEN}', false, 'Motif valable')`), "42501");
+verifier("équipe : support ne se suspend pas lui-même", await tenter(SUPPORT, `select public.admin_definir_actif('${SUPPORT}', false, 'Motif valable')`), "42501");
+verifier("équipe : super admin ne se suspend pas lui-même", await tenter(ANCIEN, `select public.admin_definir_actif('${ANCIEN}', false, 'Motif valable')`), "42501");
+await comme(db, ANCIEN, `select public.definir_role_equipe('${SUPPORT2}', 'support', false)`);
+verifier("équipe : fiche d'un membre désactivé présente", await etatDe(SUPPORT2), true);
+verifier("équipe : membre désactivé non suspendable non plus", await tenter(SUPPORT, `select public.admin_definir_actif('${SUPPORT2}', false, 'Motif valable')`), "42501");
+verifier("équipe : fiches des membres intactes", [await etatDe(ANCIEN), await etatDe(SUPPORT)], avantEquipe);
+await definirActif(SUPPORT, M(40), false, "Boutique fermée");
+verifier("équipe : une vraie boutique reste suspendable par le support", await etatDe(M(40)), false);
+const idsEquipe = (await db.query(`select user_id from public.equipe_admin`)).rows.map((r) => r.user_id);
+const tousIds = [];
+for (let d = 0; d < attendu.tous + 100; d += 100) tousIds.push(...(await boutiques(SUPPORT, null, "tous", 100, d)).map((r) => r.id));
+verifier("admin_boutiques : aucun membre de l'équipe", tousIds.filter((i) => idsEquipe.includes(i)), []);
+verifier("admin_boutiques : nb_total = vraies boutiques", [tousIds.length, Number((await boutiques(SUPPORT, null, "tous", 1, 0))[0].nb_total)],
+  [await compter(`select count(*)::int n from public.commercants where id not in (select user_id from public.equipe_admin)`), await compter(`select count(*)::int n from public.commercants where id not in (select user_id from public.equipe_admin)`)]);
+verifier("admin_boutiques : recherche d'une fiche de membre, 0 ligne", (await boutiques(SUPPORT, "Fiche super admin", "tous", 10, 0)).length, 0);
+verifier("admin_noms_boutiques : aucun membre (null)", (await comme(db, SUPPORT, `select id from public.admin_noms_boutiques(null)`)).filter((r) => idsEquipe.includes(r.id)).length, 0);
+verifier("admin_noms_boutiques : aucun membre (par id)", (await comme(db, SUPPORT, `select id from public.admin_noms_boutiques($1)`, [[ANCIEN, SUPPORT, M(1)]])).map((r) => r.id), [M(1)]);
 
 // Plus aucune branche d'équipe dans les policies de commercants.
 verifier("commercants : policies propriétaire seul", (await db.query(`select policyname, coalesce(qual, '') || coalesce(with_check, '') q from pg_policies where tablename = 'commercants' and policyname in ('commercants_select', 'commercants_update')`)).rows.filter((r) => /a_permission|is_admin/.test(r.q)).length, 0);
