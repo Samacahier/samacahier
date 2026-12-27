@@ -248,4 +248,29 @@ verifier("analyste ne supprime pas de boutique", await touchees(ANALYSTE, `delet
 verifier("support ne modifie pas le profil d'un commerçant", await touchees(SUPPORT, `update public.profiles set nom = 'x' where id = '${BOUT_A}' returning id`), 0);
 verifier("analyste ne se donne pas le rôle admin", await tenter(ANALYSTE, `update public.profiles set role = 'admin' where id = '${ANALYSTE}'`), "42501");
 
+// Fiche d'une autre boutique : l'équipe ne change que « actif ».
+verifier("support réactive une boutique", await touchees(SUPPORT, `update public.commercants set actif = true where id = '${BOUT_B}' returning id`), 1);
+verifier("super admin change actif", await touchees(ANCIEN, `update public.commercants set actif = false where id = '${BOUT_B}' returning id`), 1);
+const ficheB = async () => (await db.query(`select to_jsonb(c) j from public.commercants c where id = '${BOUT_B}'`)).rows[0].j;
+const ficheBAvant = await ficheB();
+for (const [col, val] of [["solde_initial_caisse", "999999"], ["solde_initial_poche", "999999"], ["telephone", "'770000000'"], ["telephone_pro", "'770000000'"], ["nom_commerce", "'Piratée'"]]) {
+  verifier(`support ne modifie pas ${col}`, await tenter(SUPPORT, `update public.commercants set ${col} = ${val} where id = '${BOUT_B}'`), "42501");
+}
+verifier("super admin ne modifie pas un solde", await tenter(ANCIEN, `update public.commercants set solde_initial_caisse = 1, actif = true where id = '${BOUT_B}'`), "42501");
+verifier("fiche B intacte", await ficheB(), ficheBAvant);
+verifier("propriétaire modifie ses infos", await touchees(BOUT_A, `update public.commercants set nom_commerce = 'A2', telephone_pro = '771111111', solde_initial_caisse = 5000 where id = '${BOUT_A}' returning id`), 1);
+verifier("propriétaire ne change pas son actif", await tenter(BOUT_A, `update public.commercants set actif = false where id = '${BOUT_A}'`), "42501");
+// Chemin security definer (propriétaire de la fonction) toujours permis.
+verifier("reserver_notification_inscription (definer) marche", (await db.query(`select nom_commerce from public.reserver_notification_inscription('${BOUT_A}')`)).rows.map((r) => r.nom_commerce), ["A2"]);
+
+// Ouverture sérialisée par membre : le verrou consultatif est pris dans la transaction.
+await db.exec(`begin; set local role authenticated; select set_config('test.uid', '${SUPPORT}', true);`);
+await db.query(`select public.ouvrir_acces_boutique('${BOUT_A}', 'Contrôle verrou')`);
+const verrous = (await db.query(`select count(*)::int n from pg_locks where locktype = 'advisory' and granted and pid = pg_backend_pid()`)).rows[0].n;
+await db.exec(`commit;`);
+verifier("ouverture : verrou par membre pris", verrous, 1);
+verifier("ouverture : verrou relâché au commit", (await db.query(`select count(*)::int n from pg_locks where locktype = 'advisory'`)).rows[0].n, 0);
+await ouvrir(SUPPORT, BOUT_B, "Vérification stock");
+verifier("A puis B : exactement une autorisation active (B)", (await db.query(`select commercant_id c from public.acces_donnees_boutique where admin_id = '${SUPPORT}' and expire_le > now()`)).rows.map((r) => r.c), [BOUT_B]);
+
 terminer();

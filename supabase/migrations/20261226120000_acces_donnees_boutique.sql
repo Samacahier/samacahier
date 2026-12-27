@@ -62,7 +62,10 @@ begin
     raise exception 'Boutique introuvable' using errcode = 'P0002';
   end if;
 
-  -- Une seule boutique à la fois : l'autorisation en cours est close.
+  -- Une seule boutique à la fois : l'autorisation en cours est close. Verrou
+  -- par membre jusqu'à la fin de la transaction : sans lui, deux appels
+  -- simultanés fermeraient chacun l'ancienne puis inséreraient tous deux.
+  perform pg_advisory_xact_lock(hashtextextended('acces_donnees_boutique:' || auth.uid()::text, 0));
   update public.acces_donnees_boutique
     set expire_le = now()
     where admin_id = auth.uid() and expire_le > now();
@@ -135,9 +138,10 @@ create policy "vente_lignes_delete" on public.vente_lignes
   using (commercant_id = (select auth.uid()));
 
 -- Identité des boutiques : lecture avec boutiques.voir (l'Analyste n'en a
--- pas) ; modification (activation, correction des infos) avec
--- boutiques.suspendre. Aucune suppression par l'équipe : un compte se
--- supprime via l'API Auth (service_role), en cascade.
+-- pas) ; sur la fiche d'un autre, boutiques.suspendre ne permet de changer
+-- que « actif » (garanti par le trigger proteger_actif_commercant).
+-- Aucune suppression par l'équipe : un compte se supprime via l'API Auth
+-- (service_role), en cascade.
 drop policy if exists "commercants_select" on public.commercants;
 drop policy if exists "commercants_update" on public.commercants;
 drop policy if exists "commercants_delete" on public.commercants;
@@ -191,6 +195,15 @@ security invoker
 set search_path = public
 as $$
 begin
+  -- Fiche d'un autre (équipe) : seule l'activation peut changer, jamais les
+  -- infos ni les soldes. Les fonctions security definer (current_user =
+  -- propriétaire) et service_role ne sont pas concernées.
+  if current_user in ('anon', 'authenticated')
+     and old.id is distinct from auth.uid()
+     and (to_jsonb(new) - 'actif') is distinct from (to_jsonb(old) - 'actif') then
+    raise exception 'L''équipe ne peut modifier que l''activation d''une boutique'
+      using errcode = '42501';
+  end if;
   if current_user in ('anon', 'authenticated')
      and not public.a_permission('boutiques.suspendre')
      and (new.actif is distinct from old.actif
