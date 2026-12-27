@@ -1,9 +1,9 @@
 import Link from "next/link";
-import type { CommercantOverview } from "@/lib/dashboard/admin-queries";
+import type { BoutiqueListe } from "@/lib/dashboard/admin-queries";
 import CommercantAvatar from "@/components/admin/CommercantAvatar";
 
 type TopCommercantsPanelProps = {
-  overviews: CommercantOverview[];
+  overviews: BoutiqueListe[];
 };
 
 const NOMBRE_AFFICHE = 5;
@@ -15,7 +15,7 @@ function formaterDateInscription(dateIso: string): string {
 // Boutiques les plus récemment actives, déjà triées et limitées côté base
 // (listTopCommercants). Plus de montant par boutique : le CA d'une boutique
 // n'est lisible qu'avec une autorisation motivée. Liste complète sur
-// /admin/commercants.
+// /admin/dashboard.
 export default function TopCommercantsPanel({ overviews }: TopCommercantsPanelProps) {
   const classement = overviews.slice(0, NOMBRE_AFFICHE);
 
@@ -25,28 +25,28 @@ export default function TopCommercantsPanel({ overviews }: TopCommercantsPanelPr
         <span className="text-[10.5px] font-bold tracking-wide text-ink-muted uppercase">
           Commerçants récemment actifs
         </span>
-        <Link href="/admin/commercants" className="text-[12.5px] font-bold text-accent-dark">
+        <Link href="/admin/dashboard" className="text-[12.5px] font-bold text-accent-dark">
           Voir tout →
         </Link>
       </div>
 
       {classement.length === 0 && <p className="text-sm text-ink-muted">Aucun commerçant.</p>}
 
-      {classement.map((overview, index) => (
+      {classement.map((boutique, index) => (
         <div
-          key={overview.commercant.id}
+          key={boutique.id}
           className="flex items-center gap-3 border-b border-line py-2.5 last:border-b-0"
         >
           <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-secondary text-[11px] font-bold text-ink-muted">
             {index + 1}
           </span>
-          <CommercantAvatar logoUrl={overview.commercant.logo_url} nom={overview.commercant.nom_commerce} />
+          <CommercantAvatar logoUrl={null} nom={boutique.nom_commerce} />
           <div className="min-w-0 flex-1">
             <p className="truncate text-[13.5px] font-semibold text-ink">
-              {overview.commercant.nom_commerce}
+              {boutique.nom_commerce}
             </p>
             <p className="text-[11px] text-ink-muted">
-              Inscrit le {formaterDateInscription(overview.commercant.created_at)}
+              Inscrit le {formaterDateInscription(boutique.cree_le)}
             </p>
           </div>
         </div>

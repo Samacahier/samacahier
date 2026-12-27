@@ -383,9 +383,10 @@ export type Database = {
         Args: Record<PropertyKey, never>;
         Returns: { total: number; actifs: number; inactifs: number; jamais_vendu: number };
       };
-      // Voir migration 20261208192141_admin_reinitialiser_code.
+      // Voir migration 20261208192141_admin_reinitialiser_code ; p_motif
+      // (journalisé par la fonction) depuis 20261226140000.
       admin_reinitialiser_code: {
-        Args: { p_user_id: string; p_liberer_numero?: boolean };
+        Args: { p_user_id: string; p_liberer_numero?: boolean; p_motif?: string | null };
         Returns: { code: string | null; telephone: string }[];
       };
       // Voir migration 20261226100000_equipe_admin_permissions.
@@ -419,17 +420,40 @@ export type Database = {
         Args: { p_debut: string; p_fin: string; p_commercant_ids?: string[] };
         Returns: { commercant_id: string; ca: number | null; nombre_ventes: number }[];
       };
-      // Liste paginée des boutiques, sans aucune colonne d'argent (remplace la
-      // vue admin_commercants_overview ; migration 20261226130000).
-      admin_commercants_liste: {
+      // Fonctions de l'équipe sur les boutiques (migration 20261226140000) :
+      // la table commercants n'est plus lisible que par son propriétaire.
+      admin_boutiques: {
         Args: {
           p_recherche?: string | null;
-          p_filtre?: string;
-          p_tri?: string;
+          p_statut?: string;
           p_limite?: number;
           p_decalage?: number;
         };
-        Returns: CommercantListeSql[];
+        Returns: BoutiqueListeSql[];
+      };
+      admin_fiche_boutique: {
+        Args: { p_id: string };
+        Returns: FicheBoutiqueSql[];
+      };
+      admin_noms_boutiques: {
+        Args: { p_ids: string[] | null };
+        Returns: { id: string; nom_commerce: string }[];
+      };
+      admin_definir_actif: {
+        Args: { p_id: string; p_actif: boolean; p_motif: string };
+        Returns: boolean;
+      };
+      admin_soldes_initiaux: {
+        Args: { p_id: string };
+        Returns: { solde_initial_caisse: number; solde_initial_poche: number }[];
+      };
+      acces_expiration: {
+        Args: { p_commercant: string };
+        Returns: string | null;
+      };
+      ouvrir_acces_boutique: {
+        Args: { p_commercant: string; p_motif: string };
+        Returns: string;
       };
     };
     Enums: { [_ in never]: never };
@@ -453,13 +477,40 @@ export type ActiviteCommercantSql = {
   total: number;
 };
 
-// Ligne renvoyée par public.admin_commercants_liste().
-export type CommercantListeSql = Omit<
-  CommercantRow,
-  "solde_initial_caisse" | "solde_initial_poche" | "admin_notifie"
-> & {
+// Ligne renvoyée par public.admin_boutiques() : compteurs, aucun montant.
+export type BoutiqueListeSql = {
+  id: string;
+  nom_commerce: string;
+  telephone_pro: string | null;
+  actif: boolean;
+  cree_le: string;
   derniere_activite: string | null;
-  total: number;
+  nb_ventes: number;
+  nb_produits: number;
+  nb_total: number;
+};
+
+// Ligne renvoyée par public.admin_fiche_boutique() : aucun montant.
+export type FicheBoutiqueSql = {
+  id: string;
+  nom_commerce: string;
+  activite: string | null;
+  adresse: string | null;
+  ville_region: string | null;
+  telephone: string | null;
+  telephone_pro: string | null;
+  email_pro: string | null;
+  logo_url: string | null;
+  ninea: string | null;
+  rccm: string | null;
+  devise: string | null;
+  actif: boolean;
+  cree_le: string;
+  derniere_activite: string | null;
+  derniere_vente: string | null;
+  nb_ventes: number;
+  nb_produits: number;
+  nb_clients: number;
 };
 
 // Résultat JSON de la fonction SQL public.admin_kpis().

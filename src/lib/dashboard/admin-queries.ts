@@ -1,57 +1,44 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
-import type { CommercantListeSql } from "@/types/database";
+import type { BoutiqueListeSql } from "@/types/database";
+import { lireStatut, type StatutBoutique } from "@/lib/admin/boutiques";
 
-// Aucun montant par boutique ici (ni CA ni solde) : ce sont des données
-// commerciales, lisibles seulement avec une autorisation motivée.
-export type CommercantOverview = {
-  commercant: Omit<CommercantListeSql, "derniere_activite" | "total">;
-  derniereActivite: string | null;
-};
+// Compteurs seulement (ventes, produits), aucun montant : le CA ou le solde
+// d'une boutique ne se lit qu'avec une autorisation motivée.
+export type BoutiqueListe = BoutiqueListeSql;
 
-export type CommercantsFiltre = "tous" | "actifs" | "desactives";
-export type CommercantsTri = "recent" | "activite";
-
-export type CommercantsPageParams = {
+export type BoutiquesPageParams = {
   page: number;
   pageSize: number;
   recherche?: string;
-  filtre?: CommercantsFiltre;
-  tri?: CommercantsTri;
+  statut?: StatutBoutique;
 };
 
-export type CommercantsPageResult = {
-  overviews: CommercantOverview[];
+export type BoutiquesPageResult = {
+  boutiques: BoutiqueListe[];
   total: number;
 };
 
-// Liste /admin/dashboard ("Commerçants") : filtre, tri et pagination faits
-// en base par la fonction admin_commercants_liste (permission boutiques.voir,
-// migration 20261226130000), qui ne renvoie que la page demandée.
-export async function listCommercantsOverviewPage(
-  params: CommercantsPageParams,
-): Promise<CommercantsPageResult> {
+// Liste « Boutiques » : recherche (nom ou téléphone), filtre de statut, tri
+// par dernière activité et pagination faits en base par admin_boutiques
+// (permission boutiques.voir, migration 20261226140000), qui ne renvoie que
+// la page demandée (au plus 100 lignes) et le total du filtre.
+export async function listBoutiquesPage(params: BoutiquesPageParams): Promise<BoutiquesPageResult> {
   const supabase = await createClient();
-  const { page, pageSize, recherche, filtre = "tous", tri = "recent" } = params;
+  const { page, pageSize, recherche, statut = "tous" } = params;
 
-  const { data, error } = await supabase.rpc("admin_commercants_liste", {
+  const { data, error } = await supabase.rpc("admin_boutiques", {
     p_recherche: recherche?.trim() || null,
-    p_filtre: filtre,
-    p_tri: tri,
+    p_statut: lireStatut(statut),
     p_limite: pageSize,
-    p_decalage: (page - 1) * pageSize,
+    p_decalage: (Math.max(1, page) - 1) * pageSize,
   });
 
   if (error) throw new Error(error.message);
 
   const lignes = data ?? [];
-  const overviews: CommercantOverview[] = lignes.map(({ derniere_activite, ...commercant }) => ({
-    commercant,
-    derniereActivite: derniere_activite,
-  }));
-
-  return { overviews, total: Number(lignes[0]?.total ?? 0) };
+  return { boutiques: lignes, total: Number(lignes[0]?.nb_total ?? 0) };
 }
 
 export type AdminKpis = {
@@ -88,13 +75,9 @@ export async function getAdminKpis(): Promise<AdminKpis> {
   };
 }
 
-// Boutiques les plus récemment actives. Plus de classement par CA : le
-// montant par boutique n'est plus exposé sans autorisation motivée.
-export async function listTopCommercants(nombre: number): Promise<CommercantOverview[]> {
-  const { overviews } = await listCommercantsOverviewPage({
-    page: 1,
-    pageSize: nombre,
-    tri: "activite",
-  });
-  return overviews;
+// Boutiques les plus récemment actives (tri par dernière activité de
+// admin_boutiques). Aucun montant par boutique.
+export async function listTopCommercants(nombre: number): Promise<BoutiqueListe[]> {
+  const { boutiques } = await listBoutiquesPage({ page: 1, pageSize: nombre });
+  return boutiques;
 }

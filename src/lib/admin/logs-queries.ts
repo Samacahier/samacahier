@@ -49,6 +49,29 @@ export async function listAdminLogsRecents(limite: number): Promise<LogEnrichi[]
   return enrichirLogs(logs ?? []);
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Historique des actions de l'équipe sur une boutique (fiche). La RLS de
+// admin_logs s'applique : un support ne voit que ses propres lignes.
+export async function listAdminLogsBoutique(
+  commercantId: string,
+  limite: number,
+): Promise<LogEnrichi[]> {
+  // L'identifiant est inséré dans le filtre .or() : jamais autre chose qu'un uuid.
+  if (!UUID.test(commercantId)) return [];
+  const supabase = await createClient();
+
+  const { data: logs, error } = await supabase
+    .from("admin_logs")
+    .select("*")
+    .or(`commercant_id.eq.${commercantId},cible_id.eq.${commercantId}`)
+    .order("created_at", { ascending: false })
+    .limit(limite);
+
+  if (error) throw new Error(error.message);
+  return enrichirLogs(logs ?? []);
+}
+
 async function enrichirLogs(logs: AdminLog[]): Promise<LogEnrichi[]> {
   if (logs.length === 0) return [];
   const supabase = await createClient();
@@ -62,8 +85,10 @@ async function enrichirLogs(logs: AdminLog[]): Promise<LogEnrichi[]> {
 
   const [profiles, commercants] = await Promise.all([
     supabase.from("profiles").select("id, nom").in("id", adminIds),
+    // Noms par fonction gardée (boutiques.voir) : la table commercants n'est
+    // lisible que par son propriétaire. Sans la permission : pas de nom.
     commercantIds.length > 0
-      ? supabase.from("commercants").select("id, nom_commerce").in("id", commercantIds)
+      ? supabase.rpc("admin_noms_boutiques", { p_ids: commercantIds })
       : Promise.resolve({ data: [] as { id: string; nom_commerce: string }[] }),
   ]);
 

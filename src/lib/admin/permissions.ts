@@ -13,6 +13,14 @@ export async function getRoleEquipe(): Promise<RoleEquipe | null> {
   return data as RoleEquipe;
 }
 
+// Pour choisir l'affichage d'une page (lecture) : pas de journalisation. Les
+// fonctions SQL appelées par la page revérifient la permission.
+export async function aPermission(permission: string): Promise<boolean> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("a_permission", { p: permission });
+  return !error && data === true;
+}
+
 // Seule source de décision : la fonction SQL a_permission. Un refus d'un
 // membre de l'équipe est journalisé ici (et non en SQL : une fonction qui lève
 // une exception annule sa propre écriture dans le journal). Un appelant hors

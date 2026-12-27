@@ -2,23 +2,34 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { updateCommercant } from "@/lib/commercants/queries";
 import { journaliser } from "@/lib/admin/audit";
 import { exigerPermission } from "@/lib/admin/permissions";
 import { MESSAGE_MOTIF_REQUIS, motifValide, nettoyerMotif } from "@/lib/admin/motif";
 import { echapperHtml, rendreEmailHtml } from "@/lib/email/template";
 import { envoyerEmail } from "@/lib/email/resend";
 
-// Active ou désactive un compte commerçant ; motif obligatoire, journalisé.
+// Active ou désactive un compte commerçant ; motif obligatoire. La fonction
+// SQL admin_definir_actif (seule voie pour l'équipe) revérifie permission et
+// motif, et journalise le succès dans la même transaction.
 export async function toggleCommercantActif(commercantId: string, actif: boolean, motif: string) {
   const motifNet = nettoyerMotif(motif);
   const cible = { type: "boutique", id: commercantId };
   const droit = await exigerPermission("boutiques.suspendre", cible, motifNet);
   if ("error" in droit) return { error: droit.error };
   if (!motifValide(motifNet)) return { error: MESSAGE_MOTIF_REQUIS };
+  if (typeof actif !== "boolean") return { error: "Statut invalide." };
 
-  const { error } = await updateCommercant(commercantId, { actif });
-  if (error) return { error };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("admin_definir_actif", {
+    p_id: commercantId,
+    p_actif: actif,
+    p_motif: motifNet,
+  });
+  if (error) {
+    if (error.code === "22023") return { error: MESSAGE_MOTIF_REQUIS };
+    if (error.code === "P0002") return { error: "Boutique introuvable." };
+    return { error: "Impossible de modifier le statut du compte." };
+  }
 
   // Bloque aussi le compte côté Supabase Auth (audit 2026-11-08) : un compte
   // banni ne peut plus se connecter ni renouveler sa session, même en
@@ -29,19 +40,18 @@ export async function toggleCommercantActif(commercantId: string, actif: boolean
   });
   if (erreurBan) {
     console.error("[admin] (dé)bannissement du compte échoué :", erreurBan.message);
+    await journaliser({
+      action: actif ? "activation" : "desactivation",
+      cibleType: "boutique",
+      cibleId: commercantId,
+      resultat: "erreur",
+      detail: "Blocage de connexion non appliqué",
+      motif: motifNet,
+    });
     return {
       error: `Statut enregistré, mais le blocage de connexion n'a pas pu être ${actif ? "levé" : "appliqué"}. Réessayez.`,
     };
   }
-
-  await journaliser({
-    action: actif ? "activation" : "desactivation",
-    cibleType: "boutique",
-    cibleId: commercantId,
-    resultat: "succes",
-    detail: actif ? "Compte réactivé" : "Compte désactivé",
-    motif: motifNet,
-  });
 
   return { error: null };
 }
@@ -75,7 +85,8 @@ export type ReinitialisationCode = {
 
 // Réinitialise le code de l'app d'un commerçant : code provisoire de 4
 // chiffres valable 24 h, renvoyé une seule fois (jamais journalisé ni
-// stocké en clair). Journal : écrit par la fonction SQL, sans le code.
+// stocké en clair). Journal : une ligne écrite par la fonction SQL, avec le
+// motif et sans le code.
 export async function reinitialiserCodeApp(
   commercantId: string,
   motif: string,
@@ -93,6 +104,7 @@ export async function reinitialiserCodeApp(
   const { data, error } = await supabase.rpc("admin_reinitialiser_code", {
     p_user_id: commercantId,
     p_liberer_numero: false,
+    p_motif: motifNet,
   });
   if (error) {
     return {
@@ -105,17 +117,8 @@ export async function reinitialiserCodeApp(
   const ligne = data?.[0];
   if (!ligne?.code || !ligne.telephone) return { error: "Impossible de réinitialiser le code." };
 
-// Le journal est écrit par la fonction SQL elle-même (même transaction).
   const message = `Bonjour, voici votre code provisoire Sama Cahier : ${ligne.code}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
   const whatsappUrl = `https://wa.me/${ligne.telephone}?text=${encodeURIComponent(message)}`;
-
-  await journaliser({
-    action: "motif_reinitialisation_code",
-    cibleType: "boutique",
-    cibleId: commercantId,
-    resultat: "succes",
-    motif: motifNet,
-  });
 
   return { error: null, code: ligne.code, telephone: ligne.telephone, whatsappUrl };
 }
@@ -136,6 +139,7 @@ export async function libererNumeroApp(commercantId: string, motif: string) {
   const { error } = await supabase.rpc("admin_reinitialiser_code", {
     p_user_id: commercantId,
     p_liberer_numero: true,
+    p_motif: motifNet,
   });
   if (error) {
     return {
@@ -145,14 +149,6 @@ export async function libererNumeroApp(commercantId: string, motif: string) {
           : "Impossible de libérer le numéro.",
     };
   }
-
-  await journaliser({
-    action: "motif_liberation_numero",
-    cibleType: "boutique",
-    cibleId: commercantId,
-    resultat: "succes",
-    motif: motifNet,
-  });
 
   return { error: null };
 }
