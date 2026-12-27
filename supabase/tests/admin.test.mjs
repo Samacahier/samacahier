@@ -102,7 +102,8 @@ verifier("non membre refusé", await tenter(COMMERCANT, `select public.journalis
 verifier("anonyme refusé", await tenter(null, `select public.journaliser_admin('a', 'boutique', null, 'succes')`), "42501");
 await comme(db, ANCIEN, `select public.definir_role_equipe('${ANALYSTE}', 'analyste', false)`);
 verifier("membre désactivé refusé", await tenter(ANALYSTE, `select public.journaliser_admin('a', 'x', null, 'succes')`), "42501");
-verifier("résultat invalide refusé", await tenter(SUPPORT, `select public.journaliser_admin('a', 'x', null, 'peut-etre')`), "23514");
+// Depuis 20261226160000 : refusé par la fonction elle-même (22023) avant la contrainte (23514).
+verifier("résultat invalide refusé", await tenter(SUPPORT, `select public.journaliser_admin('a', 'x', null, 'peut-etre')`), "22023");
 
 verifier("insert direct refusé (support)", await tenter(SUPPORT, `insert into public.admin_logs (admin_id, action) values ('${SUPPORT}', 'faux')`), "42501");
 verifier("insert direct refusé (super admin)", await tenter(ANCIEN, `insert into public.admin_logs (admin_id, action) values ('${ANCIEN}', 'faux')`), "42501");
@@ -349,17 +350,38 @@ verifier("liste : _ cherché littéralement", (await comme(db, SUPPORT, `select 
 
 // Code de l'app : comptes.reinitialiser (le support réussit, l'analyste est refusé plus haut).
 await db.query(`select public.definir_code($1, '77 555 44 33', '4829')`, [BOUT_A]);
-const [reinit] = await comme(db, SUPPORT, `select code, telephone from public.admin_reinitialiser_code('${BOUT_A}', false)`);
+const [reinit] = await comme(db, SUPPORT, `select code, telephone from public.admin_reinitialiser_code('${BOUT_A}', false, 'Code oublié')`);
 verifier("support réinitialise un code", /^\d{4}$/.test(reinit.code), true);
-verifier("support libère un numéro", (await comme(db, SUPPORT, `select code from public.admin_reinitialiser_code('${BOUT_A}', true)`)).length, 1);
+verifier("support libère un numéro", (await comme(db, SUPPORT, `select code from public.admin_reinitialiser_code('${BOUT_A}', true, 'Numéro réattribué')`)).length, 1);
 verifier("numéro libéré", (await db.query(`select count(*)::int n from public.codes_acces where user_id = '${BOUT_A}'`)).rows[0].n, 0);
 
-// Mode maintenance : equipe.gerer seulement.
-const basculer = (uid) => touchees(uid, `update public.parametres_plateforme set maintenance_active = not maintenance_active where id = 1 returning id`);
-verifier("maintenance : analyste refusé", await basculer(ANALYSTE), 0);
-verifier("maintenance : support refusé", await basculer(SUPPORT), 0);
-verifier("maintenance : super admin autorisé", await basculer(ANCIEN), 1);
-verifier("maintenance : commerçant refusé", await basculer(BOUT_A), 0);
+// Mode maintenance : plus aucune écriture directe (depuis 20261226160000), même
+// pour un super admin ; seule voie : admin_definir_maintenance (journalisée).
+const basculer = (uid) => tenter(uid, `update public.parametres_plateforme set maintenance_active = not maintenance_active where id = 1`);
+verifier("maintenance : analyste refusé", await basculer(ANALYSTE), "42501");
+verifier("maintenance : support refusé", await basculer(SUPPORT), "42501");
+verifier("maintenance : super admin, update direct refusé", await basculer(ANCIEN), "42501");
+verifier("maintenance : commerçant refusé", await basculer(BOUT_A), "42501");
+verifier("maintenance : état inchangé", (await db.query(`select maintenance_active a from public.parametres_plateforme`)).rows[0].a, false);
+verifier("maintenance : lecture toujours permise (anon)", await enAnon(`select maintenance_active from public.parametres_plateforme`), "ok");
+const nbLogsM = async () => (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n;
+const logsAvantM = await nbLogsM();
+await comme(db, ANCIEN, `select public.admin_definir_maintenance(true, '  Mise à jour  ')`);
+const etatM = (await db.query(`select maintenance_active, maintenance_message, updated_by from public.parametres_plateforme`)).rows[0];
+verifier("admin_definir_maintenance : super admin active", etatM, { maintenance_active: true, maintenance_message: "Mise à jour", updated_by: ANCIEN });
+const [logM] = (await db.query(`select action, cible_type, cible_id, resultat, role_au_moment, admin_id from public.admin_logs order by created_at desc, id desc limit 1`)).rows;
+verifier("admin_definir_maintenance : une ligne de journal", [await nbLogsM() - logsAvantM, logM],
+  [1, { action: "maintenance_activee", cible_type: "plateforme", cible_id: null, resultat: "succes", role_au_moment: "super_admin", admin_id: ANCIEN }]);
+const logsAvantRefusM = await nbLogsM();
+for (const [nom, uid] of [["support", SUPPORT], ["analyste", ANALYSTE], ["commerçant", BOUT_A], ["uid vide", null]]) {
+  verifier(`admin_definir_maintenance : ${nom} refusé`, await tenter(uid, `select public.admin_definir_maintenance(false)`), "42501");
+}
+verifier("admin_definir_maintenance : rôle anon refusé", await enAnon(`select public.admin_definir_maintenance(false)`), "42501");
+verifier("admin_definir_maintenance : statut manquant", await tenter(ANCIEN, `select public.admin_definir_maintenance(null)`), "22023");
+verifier("admin_definir_maintenance : refus sans effet", [(await db.query(`select maintenance_active a from public.parametres_plateforme`)).rows[0].a, await nbLogsM() - logsAvantRefusM], [true, 0]);
+await comme(db, ANCIEN, `select public.admin_definir_maintenance(false)`);
+verifier("admin_definir_maintenance : désactivation journalisée", [(await db.query(`select maintenance_active a, maintenance_message m from public.parametres_plateforme`)).rows[0], (await db.query(`select action from public.admin_logs order by created_at desc, id desc limit 1`)).rows[0].action],
+  [{ a: false, m: null }, "maintenance_desactivee"]);
 
 // --- Boutiques : liste filtrée, fiche, suspension, accès motivé ---
 // 1500 boutiques de plus (au-delà de la limite de 1000 lignes de l'API) :
@@ -545,6 +567,122 @@ verifier("admin_noms_boutiques : aucun membre (par id)", (await comme(db, SUPPOR
 
 // Plus aucune branche d'équipe dans les policies de commercants.
 verifier("commercants : policies propriétaire seul", (await db.query(`select policyname, coalesce(qual, '') || coalesce(with_check, '') q from pg_policies where tablename = 'commercants' and policyname in ('commercants_select', 'commercants_update')`)).rows.filter((r) => /a_permission|is_admin/.test(r.q)).length, 0);
+
+// --- Revue finale (20261226160000) ---
+const nbJournal = async () => (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n;
+const dernierLog = async () => (await db.query(`select action, cible_type, cible_id, commercant_id, resultat, role_au_moment, admin_id, detail, motif from public.admin_logs order by created_at desc, id desc limit 1`)).rows[0];
+
+// T3-M3 : plus aucune policy ne s'appuie sur is_admin() (vrai pour tout membre, Analyste compris).
+verifier("T3-M3 : aucune policy n'utilise is_admin", (await db.query(`select schemaname, tablename, policyname from pg_policies where qual ~ 'is_admin' or with_check ~ 'is_admin'`)).rows, []);
+
+// C1 : table commerciale présente seulement en production (mouvements_stock),
+// reproduite ici avec la policy de production, puis convertie.
+verifier("C1 : proteger_table_commerciale non exécutable (super admin)", await tenter(ANCIEN, `select public.proteger_table_commerciale('public.ventes')`), "42501");
+verifier("C1 : proteger_table_commerciale non exécutable (rôle anon)", await enAnon(`select public.proteger_table_commerciale('public.ventes')`), "42501");
+await db.exec(`
+  create table public.mouvements_stock (
+    id uuid primary key default gen_random_uuid(),
+    commercant_id uuid not null default auth.uid() references public.commercants (id) on delete cascade,
+    quantite integer not null,
+    prix_achat numeric
+  );
+  alter table public.mouvements_stock enable row level security;
+  create policy "mouvements_stock_select" on public.mouvements_stock
+    for select to authenticated
+    using (commercant_id = (select auth.uid()) or public.is_admin());
+  create policy "mouvements_stock_insert" on public.mouvements_stock
+    for insert to authenticated
+    with check (commercant_id = (select auth.uid()));
+  -- Branche d'écriture admin hypothétique : doit disparaître.
+  create policy "mouvements_stock_update" on public.mouvements_stock
+    for update to authenticated
+    using (commercant_id = (select auth.uid()) or public.is_admin())
+    with check (commercant_id = (select auth.uid()) or public.is_admin());
+  grant select, insert, update on public.mouvements_stock to authenticated;
+  insert into public.mouvements_stock (commercant_id, quantite, prix_achat) values ('${M(1)}', 5, 1000), ('${M(2)}', 3, 2000);
+`);
+verifier("C1 : faille reproduite, l'analyste lit tous les mouvements", await nb(ANALYSTE, "mouvements_stock"), 2);
+const insertAvant = (await db.query(`select with_check from pg_policies where policyname = 'mouvements_stock_insert'`)).rows[0].with_check;
+await db.query(`select public.proteger_table_commerciale('public.mouvements_stock')`);
+verifier("C1 : plus d'is_admin sur la table", (await db.query(`select policyname from pg_policies where tablename = 'mouvements_stock' and (qual ~ 'is_admin' or with_check ~ 'is_admin')`)).rows, []);
+verifier("C1 : lecture par acces_valide", (await db.query(`select qual ~ 'acces_valide\\(commercant_id\\)' and qual ~ 'auth\\.uid' ok from pg_policies where policyname = 'mouvements_stock_select'`)).rows[0].ok, true);
+verifier("C1 : policies conservées (noms, commandes)", (await db.query(`select policyname, cmd from pg_policies where tablename = 'mouvements_stock' order by policyname`)).rows,
+  [{ policyname: "mouvements_stock_insert", cmd: "INSERT" }, { policyname: "mouvements_stock_select", cmd: "SELECT" }, { policyname: "mouvements_stock_update", cmd: "UPDATE" }]);
+verifier("C1 : policy d'insert intacte", (await db.query(`select with_check from pg_policies where policyname = 'mouvements_stock_insert'`)).rows[0].with_check, insertAvant);
+verifier("C1 : analyste ne lit plus rien", await nb(ANALYSTE, "mouvements_stock"), 0);
+verifier("C1 : support sans autorisation ne lit rien", await nb(SUPPORT, "mouvements_stock"), 0);
+await ouvrir(ANCIEN, M(2), "Contrôle du stock");
+verifier("C1 : super admin autorisé sur M2 ne lit que M2", (await comme(db, ANCIEN, `select commercant_id from public.mouvements_stock`)).map((r) => r.commercant_id), [M(2)]);
+verifier("C1 : super admin autorisé n'écrit pas (0 ligne)", await touchees(ANCIEN, `update public.mouvements_stock set quantite = 99 returning id`), 0);
+verifier("C1 : propriétaire lit ses mouvements", await nb(M(1), "mouvements_stock"), 1);
+verifier("C1 : propriétaire modifie ses mouvements", await touchees(M(1), `update public.mouvements_stock set quantite = 6 returning id`), 1);
+verifier("C1 : sans commercant_id, refus", await (async () => { try { await db.query(`select public.proteger_table_commerciale('public.parametres_plateforme')`); return "ok"; } catch (e) { return e.code; } })(), "42703");
+await db.exec(`drop table public.mouvements_stock`);
+
+// C2 : aucun compte de l'équipe n'est pris en main depuis l'écran boutiques.
+await db.query(`select public.definir_code($1, '77 111 00 01', '4829')`, [ANCIEN]);
+await db.query(`select public.definir_code($1, '77 111 00 02', '4829')`, [SUPPORT2]);
+await db.query(`select public.definir_code($1, '77 111 00 03', '4829')`, [M(31)]);
+const codeDe = async (id) => (await db.query(`select code_hash h from public.codes_acces where user_id = $1`, [id])).rows[0]?.h;
+const hashSA = await codeDe(ANCIEN);
+const logsAvantC2 = await nbJournal();
+const reinitSql = (id, liberer, motif = "Motif valable") => `select * from public.admin_reinitialiser_code('${id}', ${liberer}, '${motif}')`;
+verifier("C2 : support ne réinitialise pas le code d'un super admin", await tenter(SUPPORT, reinitSql(ANCIEN, false)), "42501");
+verifier("C2 : support ne libère pas le numéro d'un super admin", await tenter(SUPPORT, reinitSql(ANCIEN, true)), "42501");
+verifier("C2 : super admin ne réinitialise pas son propre code", await tenter(ANCIEN, reinitSql(ANCIEN, false)), "42501");
+verifier("C2 : membre désactivé protégé aussi", await tenter(SUPPORT, reinitSql(SUPPORT2, false)), "42501");
+verifier("C2 : code du super admin intact, rien journalisé", [await codeDe(ANCIEN) === hashSA, await nbJournal() - logsAvantC2], [true, 0]);
+verifier("C2 : fiche d'un compte de l'équipe, 0 ligne", (await comme(db, SUPPORT, `select id from public.admin_fiche_boutique($1)`, [ANCIEN])).length, 0);
+verifier("C2 : fiche de son propre compte, 0 ligne", (await comme(db, SUPPORT, `select id from public.admin_fiche_boutique($1)`, [SUPPORT])).length, 0);
+verifier("C2 : accès aux données d'un compte de l'équipe refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${ANCIEN}', 'Réclamation client')`), "P0002");
+const [reinitOk] = await comme(db, SUPPORT, reinitSql(M(31), false));
+verifier("C2 : une vraie boutique se réinitialise toujours", /^\d{4}$/.test(reinitOk.code), true);
+
+// I4 : motif obligatoire en SQL pour la réinitialisation et la libération.
+for (const [nom, motif] of [["absent", null], ["espaces", "        "], ["trop court", "a b c"], ["trop long", "x".repeat(501)]]) {
+  const arg = motif === null ? "null" : `'${motif}'`;
+  verifier(`I4 : réinitialisation, motif ${nom} refusé`, await tenter(SUPPORT, `select * from public.admin_reinitialiser_code('${M(31)}', false, ${arg})`), "22023");
+  verifier(`I4 : libération, motif ${nom} refusé`, await tenter(SUPPORT, `select * from public.admin_reinitialiser_code('${M(31)}', true, ${arg})`), "22023");
+}
+verifier("I4 : sans 3e argument refusé", await tenter(SUPPORT, `select * from public.admin_reinitialiser_code('${M(31)}', false)`), "22023");
+verifier("I4 : numéro toujours lié", (await db.query(`select count(*)::int n from public.codes_acces where user_id = '${M(31)}'`)).rows[0].n, 1);
+
+// M1 : même règle de motif partout (5 caractères hors espaces, 500 au plus).
+verifier("M1 : motif_valide 500 caractères", (await comme(db, SUPPORT, `select public.motif_valide($1) v`, ["x".repeat(500)]))[0].v, true);
+verifier("M1 : motif_valide 501 caractères", (await comme(db, SUPPORT, `select public.motif_valide($1) v`, ["x".repeat(501)]))[0].v, false);
+verifier("M1 : ouverture, 4 caractères hors espaces refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${M(3)}', 'a b c d')`), "22023");
+verifier("M1 : ouverture, motif trop long refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${M(3)}', '${"x".repeat(501)}')`), "22023");
+verifier("M1 : suspension, motif trop long refusé", await tenter(SUPPORT, `select public.admin_definir_actif('${M(3)}', false, '${"x".repeat(501)}')`), "22023");
+verifier("M1 : ouverture avec un motif valable", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${M(3)}', 'Réclamation client')`), "ok");
+
+// M2 : journaliser_admin contrôle le résultat et borne les textes.
+verifier("M2 : résultat null refusé", await tenter(SUPPORT, `select public.journaliser_admin('a', 'x', null, null)`), "22023");
+await comme(db, SUPPORT, `select public.journaliser_admin('a', 'x', null, 'refus', $1, $2)`, ["d".repeat(600), "m".repeat(600)]);
+const longs = await dernierLog();
+verifier("M2 : détail et motif bornés à 500", [longs.detail.length, longs.motif.length], [500, 500]);
+
+// I1 : un refus sur une boutique inconnue ou sans cible est journalisé quand même.
+const logsAvantI1 = await nbJournal();
+verifier("I1 : refus sur une boutique inconnue journalisé", await tenter(SUPPORT, `select public.journaliser_admin('refus_permission', 'boutique', '${U(97)}', 'refus', 'boutiques.suspendre')`), "ok");
+const refusInconnue = await dernierLog();
+verifier("I1 : boutique inconnue : cible gardée, commercant_id null", [refusInconnue.cible_id, refusInconnue.commercant_id], [U(97), null]);
+await comme(db, SUPPORT, `select public.journaliser_admin('refus_permission', 'plateforme', null, 'refus', 'equipe.gerer cible=maintenance')`);
+verifier("I1 : refus du support sur la maintenance : exactement une ligne", [await nbJournal() - logsAvantI1 - 1, (await dernierLog()).resultat, (await dernierLog()).cible_id], [1, "refus", null]);
+await comme(db, SUPPORT, `select public.journaliser_admin('x', 'boutique', '${M(4)}', 'refus')`);
+verifier("I1 : boutique existante : commercant_id posé", (await dernierLog()).commercant_id, M(4));
+
+// I2 : un changement de rôle est journalisé par la base, une seule fois.
+const logsAvantI2 = await nbJournal();
+await comme(db, ANCIEN, `select public.definir_role_equipe('${SA2}', 'super_admin', true)`);
+const logRole = await dernierLog();
+verifier("I2 : changement de rôle : une ligne", [await nbJournal() - logsAvantI2, { ...logRole, detail: undefined, motif: undefined }],
+  [1, { action: "definir_role_equipe", cible_type: "equipe", cible_id: SA2, commercant_id: null, resultat: "succes", role_au_moment: "super_admin", admin_id: ANCIEN }]);
+verifier("I2 : détail = rôle et actif, sans e-mail", logRole.detail, "role=super_admin actif=true");
+await comme(db, SA2, `select public.definir_role_equipe('${SA2}', 'super_admin', false)`);
+verifier("I2 : un super admin qui se désactive est journalisé (rôle d'avant)", [(await dernierLog()).role_au_moment, (await dernierLog()).detail, (await role(SA2))], ["super_admin", "role=super_admin actif=false", null]);
+const logsAvantRefusRole = await nbJournal();
+verifier("I2 : dernier super admin : refus", await tenter(ANCIEN, `select public.definir_role_equipe('${ANCIEN}', 'support', true)`), "P0001");
+verifier("I2 : refus de la base : rien journalisé par la fonction", await nbJournal() - logsAvantRefusRole, 0);
 
 // --- Tableau de bord v2 : admin_kpis étendu, comptes de l'équipe exclus ---
 // Base neuve : chiffres maîtrisés (aucune activité héritée des sections précédentes).

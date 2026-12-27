@@ -305,14 +305,15 @@ await db.exec(`set role anon;`);
 const lectureAnon = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows;
 verifier("maintenance lisible par anon", lectureAnon, [{ maintenance_active: false }]);
 
+// Depuis 20261226160000 : plus d'écriture directe, seule voie admin_definir_maintenance.
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
-await db.query(`update public.parametres_plateforme set maintenance_active = true where id = 1`);
+await db.query(`select public.admin_definir_maintenance(true)`).catch(() => {});
 await db.exec(`reset role;`);
 let etat = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows[0];
 verifier("commerçant ne peut pas activer la maintenance", etat.maintenance_active, false);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-await db.query(`update public.parametres_plateforme set maintenance_active = true, maintenance_message = 'MAJ' where id = 1`);
+await db.query(`select public.admin_definir_maintenance(true, 'MAJ')`);
 await db.exec(`reset role;`);
 etat = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows[0];
 verifier("admin active la maintenance", etat.maintenance_active, true);
@@ -491,7 +492,7 @@ await db.exec(`reset role;`);
 
 // --- Réinitialisation du code par un admin -------------------------------
 const reinit = (u, liberer = false) =>
-  db.query(`select * from public.admin_reinitialiser_code($1, $2)`, [u, liberer]);
+  db.query(`select * from public.admin_reinitialiser_code($1, $2, 'Motif du test')`, [u, liberer]);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 verifier("codes_acces admin: non-admin refusé", await msg(`select public.admin_reinitialiser_code('${U1}')`), "interdit");
@@ -502,7 +503,7 @@ verifier("codes_acces admin: anon refusé",
 await db.exec(`reset role;`);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}')`), "aucun_code");
+verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}', false, 'Motif du test')`), "aucun_code");
 const codesGeneres = new Set();
 for (let i = 0; i < 40; i++) {
   codesGeneres.add((await reinit(U1)).rows[0].code);
