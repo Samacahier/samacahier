@@ -12,19 +12,18 @@ function formaterDateInscription(dateIso: string): string {
   return new Date(dateIso).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
 }
 
-// Classement des commerçants par CA du mois — `overviews` arrive déjà trié
-// et limité côté base (listTopCommercants) ; le tri ci-dessous reste une
-// simple sécurité. Liste complète sur /admin/commercants.
+// Boutiques les plus récemment actives, déjà triées et limitées côté base
+// (listTopCommercants). Plus de montant par boutique : le CA d'une boutique
+// n'est lisible qu'avec une autorisation motivée. Liste complète sur
+// /admin/commercants.
 export default function TopCommercantsPanel({ overviews }: TopCommercantsPanelProps) {
-  const classement = [...overviews]
-    .sort((a, b) => b.chiffreAffaires - a.chiffreAffaires)
-    .slice(0, NOMBRE_AFFICHE);
+  const classement = overviews.slice(0, NOMBRE_AFFICHE);
 
   return (
     <div className="rounded-2xl border border-line bg-card p-5">
       <div className="mb-3.5 flex items-center justify-between">
         <span className="text-[10.5px] font-bold tracking-wide text-ink-muted uppercase">
-          Top commerçants (CA du mois)
+          Commerçants récemment actifs
         </span>
         <Link href="/admin/commercants" className="text-[12.5px] font-bold text-accent-dark">
           Voir tout →
@@ -50,9 +49,6 @@ export default function TopCommercantsPanel({ overviews }: TopCommercantsPanelPr
               Inscrit le {formaterDateInscription(overview.commercant.created_at)}
             </p>
           </div>
-          <span className="font-mono text-[13.5px] font-bold text-ink">
-            {overview.chiffreAffaires.toLocaleString("fr-FR")} FCFA
-          </span>
         </div>
       ))}
     </div>

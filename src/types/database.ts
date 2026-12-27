@@ -335,19 +335,7 @@ export type Database = {
         Relationships: [];
       };
     };
-    Views: {
-      // Calcule chiffre_affaires/solde_caisse/derniere_activite par
-      // commerçant en SQL (voir migration 20260906030611), pour permettre un
-      // tri + pagination entièrement côté base de données sur /admin/dashboard.
-      admin_commercants_overview: {
-        Row: CommercantRow & {
-          chiffre_affaires: number | null;
-          solde_caisse: number | null;
-          derniere_activite: string | null;
-        };
-        Relationships: [];
-      };
-    };
+    Views: { [_ in never]: never };
     // Voir migration 20261108120000_admin_kpis_et_ajuster_stock.
     Functions: {
       admin_kpis: {
@@ -399,9 +387,23 @@ export type Database = {
         };
         Returns: string;
       };
+      // ca : null sans autorisation motivée en cours sur la boutique
+      // (migration 20261226130000_admin_agregats_definer).
       admin_ca_par_commercant: {
         Args: { p_debut: string; p_fin: string; p_commercant_ids?: string[] };
-        Returns: { commercant_id: string; ca: number; nombre_ventes: number }[];
+        Returns: { commercant_id: string; ca: number | null; nombre_ventes: number }[];
+      };
+      // Liste paginée des boutiques, sans aucune colonne d'argent (remplace la
+      // vue admin_commercants_overview ; migration 20261226130000).
+      admin_commercants_liste: {
+        Args: {
+          p_recherche?: string | null;
+          p_filtre?: string;
+          p_tri?: string;
+          p_limite?: number;
+          p_decalage?: number;
+        };
+        Returns: CommercantListeSql[];
       };
     };
     Enums: { [_ in never]: never };
@@ -422,6 +424,15 @@ export type ActiviteCommercantSql = {
   nombre_ventes: number;
   statut: "actif" | "inactif";
   compte_actif: boolean;
+  total: number;
+};
+
+// Ligne renvoyée par public.admin_commercants_liste().
+export type CommercantListeSql = Omit<
+  CommercantRow,
+  "solde_initial_caisse" | "solde_initial_poche" | "admin_notifie"
+> & {
+  derniere_activite: string | null;
   total: number;
 };
 

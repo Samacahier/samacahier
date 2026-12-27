@@ -94,7 +94,6 @@ export default function CommercantsTable({
           className={CHAMP}
         >
           <option value="recent">Plus récents</option>
-          <option value="ca">Chiffre d&apos;affaires</option>
           <option value="activite">Activité récente</option>
         </select>
       </div>
@@ -105,7 +104,7 @@ export default function CommercantsTable({
         <>
           {/* Mobile/tablette (<1024px) : cartes empilées */}
           <div className="flex flex-col gap-3 lg:hidden">
-            {overviews.map(({ commercant, chiffreAffaires, soldeCaisse }) => (
+            {overviews.map(({ commercant }) => (
               <Link
                 key={commercant.id}
                 href={`/admin/commercants/${commercant.id}`}
@@ -126,14 +125,8 @@ export default function CommercantsTable({
                     {commercant.actif ? "Actif" : "Désactivé"}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-sm text-ink-muted">
-                  <span>Inscrit le {commercant.created_at.slice(0, 10)}</span>
-                  <span className="font-medium text-ink">
-                    {chiffreAffaires.toLocaleString("fr-FR")} FCFA
-                  </span>
-                </div>
-                <div className="mt-1 text-sm text-ink-muted">
-                  Solde de caisse : {soldeCaisse.toLocaleString("fr-FR")} FCFA
+                <div className="text-sm text-ink-muted">
+                  Inscrit le {commercant.created_at.slice(0, 10)}
                 </div>
               </Link>
             ))}
@@ -147,12 +140,10 @@ export default function CommercantsTable({
                   <th className="py-2 text-ink-muted">Commerce</th>
                   <th className="py-2 text-ink-muted">Statut</th>
                   <th className="py-2 text-ink-muted">Inscription</th>
-                  <th className="py-2 text-ink-muted">Ventes (mois en cours)</th>
-                  <th className="py-2 text-ink-muted">Solde de caisse</th>
                 </tr>
               </thead>
               <tbody>
-                {overviews.map(({ commercant, chiffreAffaires, soldeCaisse }) => (
+                {overviews.map(({ commercant }) => (
                   <tr
                     key={commercant.id}
                     onClick={() => router.push(`/admin/commercants/${commercant.id}`)}
@@ -179,10 +170,6 @@ export default function CommercantsTable({
                       </span>
                     </td>
                     <td className="py-2 text-ink-muted">{commercant.created_at.slice(0, 10)}</td>
-                    <td className="py-2 text-ink">
-                      {chiffreAffaires.toLocaleString("fr-FR")} FCFA
-                    </td>
-                    <td className="py-2 text-ink">{soldeCaisse.toLocaleString("fr-FR")} FCFA</td>
                   </tr>
                 ))}
               </tbody>

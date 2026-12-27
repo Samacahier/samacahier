@@ -1,17 +1,17 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
-import type { Commercant } from "@/types/database";
+import type { CommercantListeSql } from "@/types/database";
 
+// Aucun montant par boutique ici (ni CA ni solde) : ce sont des données
+// commerciales, lisibles seulement avec une autorisation motivée.
 export type CommercantOverview = {
-  commercant: Commercant;
-  chiffreAffaires: number;
-  soldeCaisse: number;
+  commercant: Omit<CommercantListeSql, "derniere_activite" | "total">;
   derniereActivite: string | null;
 };
 
 export type CommercantsFiltre = "tous" | "actifs" | "desactives";
-export type CommercantsTri = "recent" | "ca" | "activite";
+export type CommercantsTri = "recent" | "activite";
 
 export type CommercantsPageParams = {
   page: number;
@@ -26,56 +26,32 @@ export type CommercantsPageResult = {
   total: number;
 };
 
-const COLONNE_TRI: Record<CommercantsTri, string> = {
-  recent: "created_at",
-  ca: "chiffre_affaires",
-  activite: "derniere_activite",
-};
-
-// Équivalent paginé de listCommercantsOverview, pour la liste /admin/dashboard
-// ("Commerçants") : filtre, tri et pagination sont appliqués côté base de
-// données via la vue admin_commercants_overview (chiffre_affaires,
-// solde_caisse et derniere_activite y sont déjà calculés par commerçant),
-// donc la requête ne ramène jamais que la page demandée — pas la liste
-// complète découpée ensuite en mémoire.
+// Liste /admin/dashboard ("Commerçants") : filtre, tri et pagination faits
+// en base par la fonction admin_commercants_liste (permission boutiques.voir,
+// migration 20261226130000), qui ne renvoie que la page demandée.
 export async function listCommercantsOverviewPage(
   params: CommercantsPageParams,
 ): Promise<CommercantsPageResult> {
   const supabase = await createClient();
   const { page, pageSize, recherche, filtre = "tous", tri = "recent" } = params;
 
-  let requete = supabase.from("admin_commercants_overview").select("*", { count: "exact" });
-
-  if (filtre === "actifs") requete = requete.eq("actif", true);
-  if (filtre === "desactives") requete = requete.eq("actif", false);
-
-  const termeRecherche = recherche?.trim().replace(/[,()]/g, "");
-  if (termeRecherche) {
-    requete = requete.or(
-      `nom_commerce.ilike.*${termeRecherche}*,activite.ilike.*${termeRecherche}*`,
-    );
-  }
-
-  const debut = (page - 1) * pageSize;
-  const fin = debut + pageSize - 1;
-
-  const { data, error, count } = await requete
-    .order(COLONNE_TRI[tri], { ascending: false, nullsFirst: false })
-    .range(debut, fin);
+  const { data, error } = await supabase.rpc("admin_commercants_liste", {
+    p_recherche: recherche?.trim() || null,
+    p_filtre: filtre,
+    p_tri: tri,
+    p_limite: pageSize,
+    p_decalage: (page - 1) * pageSize,
+  });
 
   if (error) throw new Error(error.message);
 
-  const overviews: CommercantOverview[] = (data ?? []).map((ligne) => {
-    const { chiffre_affaires, solde_caisse, derniere_activite, ...commercant } = ligne;
-    return {
-      commercant,
-      chiffreAffaires: chiffre_affaires ?? 0,
-      soldeCaisse: solde_caisse ?? 0,
-      derniereActivite: derniere_activite,
-    };
-  });
+  const lignes = data ?? [];
+  const overviews: CommercantOverview[] = lignes.map(({ derniere_activite, ...commercant }) => ({
+    commercant,
+    derniereActivite: derniere_activite,
+  }));
 
-  return { overviews, total: count ?? 0 };
+  return { overviews, total: Number(lignes[0]?.total ?? 0) };
 }
 
 export type AdminKpis = {
@@ -112,13 +88,13 @@ export async function getAdminKpis(): Promise<AdminKpis> {
   };
 }
 
-// Top commerçants par CA du mois : tri + limite faits en base via la vue
-// admin_commercants_overview (au lieu de trier une liste tronquée à 1000).
+// Boutiques les plus récemment actives. Plus de classement par CA : le
+// montant par boutique n'est plus exposé sans autorisation motivée.
 export async function listTopCommercants(nombre: number): Promise<CommercantOverview[]> {
   const { overviews } = await listCommercantsOverviewPage({
     page: 1,
     pageSize: nombre,
-    tri: "ca",
+    tri: "activite",
   });
   return overviews;
 }

@@ -321,11 +321,13 @@ await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}',
 const parMois = (await db.query(`select mois, ca from public.admin_ca_par_mois(6)`)).rows;
 verifier("admin_ca_par_mois : 6 mois", parMois.length, 6);
 verifier("admin_ca_par_mois : CA du mois en cours", Number(parMois[5].ca), 1300000);
+// Montant par boutique : seulement celle ouverte avec un motif (ici la n° 500).
+await db.query(`select public.ouvrir_acces_boutique('10000000-0000-0000-0000-000000000500', 'Contrôle des rapports')`);
 const parCommercant = (
   await db.query(`select count(*)::int n, sum(ca)::int ca, sum(nombre_ventes)::int nb
     from public.admin_ca_par_commercant(date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date)`)
 ).rows[0];
-verifier("admin_ca_par_commercant : tous", parCommercant, { n: 1100, ca: 1300000, nb: 1500 });
+verifier("admin_ca_par_commercant : tous", parCommercant, { n: 1100, ca: 1500, nb: 1500 });
 const unSeul = (
   await db.query(
     `select ca, nombre_ventes from public.admin_ca_par_commercant(date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date, array['10000000-0000-0000-0000-000000000500']::uuid[])`,

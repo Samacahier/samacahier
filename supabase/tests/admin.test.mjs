@@ -273,4 +273,73 @@ verifier("ouverture : verrou relâché au commit", (await db.query(`select count
 await ouvrir(SUPPORT, BOUT_B, "Vérification stock");
 verifier("A puis B : exactement une autorisation active (B)", (await db.query(`select commercant_id c from public.acces_donnees_boutique where admin_id = '${SUPPORT}' and expire_le > now()`)).rows.map((r) => r.c), [BOUT_B]);
 
+// --- Agrégats sans données privées ---
+// État : SUPPORT a une autorisation sur B, ANCIEN sur A ; ANALYSTE actif.
+const PERIODE = `date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date`;
+const caMoisReel = Number((await db.query(`select coalesce(sum(montant_total), 0) s from public.ventes where date_vente >= date_trunc('month', current_date)::date`)).rows[0].s);
+const nbBoutiques = (await db.query(`select count(*)::int n from public.commercants`)).rows[0].n;
+
+// Plateforme entière : tableau_bord.voir (analyste compris).
+for (const [nom, uid] of [["analyste", ANALYSTE], ["support", SUPPORT], ["super admin", ANCIEN]]) {
+  const [{ k }] = await comme(db, uid, `select public.admin_kpis() k`);
+  verifier(`${nom} : admin_kpis, mêmes chiffres que la base`, [k.total_commercants, Number(k.ca_cumule_mois)], [nbBoutiques, caMoisReel]);
+  const mois = await comme(db, uid, `select ca from public.admin_ca_par_mois(6)`);
+  verifier(`${nom} : admin_ca_par_mois, mois en cours`, Number(mois[5].ca), caMoisReel);
+  const [{ c }] = await comme(db, uid, `select public.admin_activite_compteurs() c`);
+  verifier(`${nom} : admin_activite_compteurs total`, c.total, nbBoutiques);
+}
+
+// Fonctions admin : refus précis pour qui n'a pas la permission.
+const APPELS = {
+  admin_kpis: `select public.admin_kpis()`,
+  admin_ca_par_mois: `select * from public.admin_ca_par_mois(6)`,
+  admin_activite_compteurs: `select public.admin_activite_compteurs()`,
+  admin_activite_commercants: `select * from public.admin_activite_commercants()`,
+  admin_ca_par_commercant: `select * from public.admin_ca_par_commercant(${PERIODE})`,
+  admin_commercants_liste: `select * from public.admin_commercants_liste()`,
+  admin_reinitialiser_code: `select * from public.admin_reinitialiser_code('${BOUT_A}', false)`,
+  admin_liberer_numero: `select * from public.admin_reinitialiser_code('${BOUT_A}', true)`,
+};
+const RESERVES_BOUTIQUES = ["admin_activite_commercants", "admin_ca_par_commercant", "admin_commercants_liste", "admin_reinitialiser_code", "admin_liberer_numero"];
+for (const [nom, sql] of Object.entries(APPELS)) {
+  verifier(`${nom} : commerçant refusé`, await tenter(BOUT_A, sql), "42501");
+  verifier(`${nom} : anonyme (uid vide) refusé`, await tenter(null, sql), "42501");
+  verifier(`${nom} : rôle anon refusé`, await enAnon(sql), "42501");
+  if (RESERVES_BOUTIQUES.includes(nom)) verifier(`${nom} : analyste refusé`, await tenter(ANALYSTE, sql), "42501");
+}
+
+// Identité et activité par boutique : boutiques.voir.
+verifier("support : admin_activite_commercants", (await comme(db, SUPPORT, `select count(*)::int n from public.admin_activite_commercants('tous', null, 10000, 0)`))[0].n, nbBoutiques);
+
+// Montant par boutique : seulement avec une autorisation valide.
+const caPar = async (uid) => Object.fromEntries((await comme(db, uid, `select commercant_id, ca, nombre_ventes from public.admin_ca_par_commercant(${PERIODE}) where commercant_id in ('${BOUT_A}', '${BOUT_B}')`))
+  .map((r) => [r.commercant_id, [r.ca === null ? null : Number(r.ca), Number(r.nombre_ventes)]]));
+verifier("admin_ca_par_commercant : support autorisé sur B seulement", await caPar(SUPPORT), { [BOUT_A]: [null, 1], [BOUT_B]: [200, 1] });
+verifier("admin_ca_par_commercant : super admin autorisé sur A seulement", await caPar(ANCIEN), { [BOUT_A]: [100, 1], [BOUT_B]: [null, 1] });
+await db.exec(`update public.acces_donnees_boutique set expire_le = now() where admin_id = '${SUPPORT}'`);
+verifier("admin_ca_par_commercant : autorisation expirée, montant masqué", await caPar(SUPPORT), { [BOUT_A]: [null, 1], [BOUT_B]: [null, 1] });
+
+// Liste des boutiques : aucune colonne d'argent, la vue qui exposait les soldes a disparu.
+verifier("vue admin_commercants_overview supprimée", (await db.query(`select to_regclass('public.admin_commercants_overview') v`)).rows[0].v, null);
+const liste = await comme(db, SUPPORT, `select * from public.admin_commercants_liste(null, 'tous', 'recent', 100, 0)`);
+verifier("liste : toutes les boutiques", [liste.length, Number(liste[0].total)], [nbBoutiques, nbBoutiques]);
+verifier("liste : aucune colonne d'argent", Object.keys(liste[0]).filter((c) => /solde|chiffre|^ca$|montant/.test(c)), []);
+verifier("liste : recherche par nom", (await comme(db, SUPPORT, `select nom_commerce from public.admin_commercants_liste('A2', 'tous', 'recent', 10, 0)`)).map((r) => r.nom_commerce), ["A2"]);
+verifier("liste : filtre désactivés", (await comme(db, SUPPORT, `select id from public.admin_commercants_liste(null, 'desactives', 'activite', 10, 0)`)).map((r) => r.id), [BOUT_B]);
+verifier("liste : % cherché littéralement", (await comme(db, SUPPORT, `select count(*)::int n from public.admin_commercants_liste('%', 'tous', 'recent', 10, 0)`))[0].n, 0);
+
+// Code de l'app : comptes.reinitialiser (le support réussit, l'analyste est refusé plus haut).
+await db.query(`select public.definir_code($1, '77 555 44 33', '4829')`, [BOUT_A]);
+const [reinit] = await comme(db, SUPPORT, `select code, telephone from public.admin_reinitialiser_code('${BOUT_A}', false)`);
+verifier("support réinitialise un code", /^\d{4}$/.test(reinit.code), true);
+verifier("support libère un numéro", (await comme(db, SUPPORT, `select code from public.admin_reinitialiser_code('${BOUT_A}', true)`)).length, 1);
+verifier("numéro libéré", (await db.query(`select count(*)::int n from public.codes_acces where user_id = '${BOUT_A}'`)).rows[0].n, 0);
+
+// Mode maintenance : equipe.gerer seulement.
+const basculer = (uid) => touchees(uid, `update public.parametres_plateforme set maintenance_active = not maintenance_active where id = 1 returning id`);
+verifier("maintenance : analyste refusé", await basculer(ANALYSTE), 0);
+verifier("maintenance : support refusé", await basculer(SUPPORT), 0);
+verifier("maintenance : super admin autorisé", await basculer(ANCIEN), 1);
+verifier("maintenance : commerçant refusé", await basculer(BOUT_A), 0);
+
 terminer();
