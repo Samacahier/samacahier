@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { estMembreEquipe } from "@/lib/admin/equipe";
 import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
 export default function AdminLoginPage() {
@@ -39,13 +40,9 @@ export default function AdminLoginPage() {
       return;
     }
 
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", data.user.id)
-      .single();
+    const { data: role, error: erreurRole } = await supabase.rpc("role_equipe");
 
-    if (profile?.role !== "admin") {
+    if (!estMembreEquipe(role, erreurRole)) {
       await supabase.auth.signOut();
       setError("Ce compte n'est pas un compte administrateur.");
       setLoading(false);

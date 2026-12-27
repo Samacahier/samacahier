@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Database } from "@/types/database";
+import { estMembreEquipe } from "@/lib/admin/equipe";
 
 const COMMERCANT_PATHS = [
   "/dashboard",
@@ -117,8 +118,8 @@ type ClientProxy = ReturnType<typeof createServerClient<Database>>;
 // Tout membre actif de l'équipe (quel que soit son rôle) accède à /admin ;
 // les permissions fines sont vérifiées côté serveur par les actions.
 async function estAdministrateur(supabase: ClientProxy): Promise<boolean> {
-  const { data } = await supabase.rpc("role_equipe");
-  return typeof data === "string" && data.length > 0;
+  const { data, error } = await supabase.rpc("role_equipe");
+  return estMembreEquipe(data, error);
 }
 
 // L'état de maintenance est lu à chaque requête : on le garde 15 s en

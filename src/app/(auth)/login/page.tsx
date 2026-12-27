@@ -4,6 +4,7 @@ import { use, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { estMembreEquipe } from "@/lib/admin/equipe";
 import AuthShell from "@/components/auth/AuthShell";
 import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
@@ -58,16 +59,11 @@ export default function LoginPage({
       return;
     }
 
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", data.user.id)
-      .single();
-
-    if (profile?.role === "admin") {
-      await supabase.auth.signOut();
-      setError("Ce compte n'est pas un compte commerçant.");
-      setLoading(false);
+    // Un membre de l'équipe n'a pas de boutique : on l'envoie vers l'admin.
+    const { data: role, error: erreurRole } = await supabase.rpc("role_equipe");
+    if (estMembreEquipe(role, erreurRole)) {
+      router.push("/admin/vue-ensemble");
+      router.refresh();
       return;
     }
 
