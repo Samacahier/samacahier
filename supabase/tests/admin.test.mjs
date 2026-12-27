@@ -288,15 +288,17 @@ verifier("A puis B : exactement une autorisation active (B)", (await db.query(`s
 const PERIODE = `date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date`;
 const caMoisReel = Number((await db.query(`select coalesce(sum(montant_total), 0) s from public.ventes where date_vente >= date_trunc('month', current_date)::date`)).rows[0].s);
 const nbBoutiques = (await db.query(`select count(*)::int n from public.commercants`)).rows[0].n;
+// Depuis 20261226150000, les compteurs ne comptent plus les fiches des membres de l'équipe.
+const nbHorsEquipe = (await db.query(`select count(*)::int n from public.commercants where id not in (select user_id from public.equipe_admin)`)).rows[0].n;
 
 // Plateforme entière : tableau_bord.voir (analyste compris).
 for (const [nom, uid] of [["analyste", ANALYSTE], ["support", SUPPORT], ["super admin", ANCIEN]]) {
   const [{ k }] = await comme(db, uid, `select public.admin_kpis() k`);
-  verifier(`${nom} : admin_kpis, mêmes chiffres que la base`, [k.total_commercants, Number(k.ca_cumule_mois)], [nbBoutiques, caMoisReel]);
+  verifier(`${nom} : admin_kpis, mêmes chiffres que la base`, [k.total_commercants, Number(k.ca_cumule_mois)], [nbHorsEquipe, caMoisReel]);
   const mois = await comme(db, uid, `select ca from public.admin_ca_par_mois(6)`);
   verifier(`${nom} : admin_ca_par_mois, mois en cours`, Number(mois[5].ca), caMoisReel);
   const [{ c }] = await comme(db, uid, `select public.admin_activite_compteurs() c`);
-  verifier(`${nom} : admin_activite_compteurs total`, c.total, nbBoutiques);
+  verifier(`${nom} : admin_activite_compteurs total`, c.total, nbHorsEquipe);
 }
 
 // Fonctions admin : refus précis pour qui n'a pas la permission.
@@ -322,7 +324,7 @@ for (const [nom, sql] of Object.entries(APPELS)) {
 }
 
 // Identité et activité par boutique : boutiques.voir.
-verifier("support : admin_activite_commercants", (await comme(db, SUPPORT, `select count(*)::int n from public.admin_activite_commercants('tous', null, 10000, 0)`))[0].n, nbBoutiques);
+verifier("support : admin_activite_commercants", (await comme(db, SUPPORT, `select count(*)::int n from public.admin_activite_commercants('tous', null, 10000, 0)`))[0].n, nbHorsEquipe);
 
 // Montant par boutique : seulement avec une autorisation valide.
 const caPar = async (uid) => Object.fromEntries((await comme(db, uid, `select commercant_id, ca, nombre_ventes from public.admin_ca_par_commercant(${PERIODE}) where commercant_id in ('${BOUT_A}', '${BOUT_B}')`))
@@ -543,5 +545,132 @@ verifier("admin_noms_boutiques : aucun membre (par id)", (await comme(db, SUPPOR
 
 // Plus aucune branche d'équipe dans les policies de commercants.
 verifier("commercants : policies propriétaire seul", (await db.query(`select policyname, coalesce(qual, '') || coalesce(with_check, '') q from pg_policies where tablename = 'commercants' and policyname in ('commercants_select', 'commercants_update')`)).rows.filter((r) => /a_permission|is_admin/.test(r.q)).length, 0);
+
+// --- Tableau de bord v2 : admin_kpis étendu, comptes de l'équipe exclus ---
+// Base neuve : chiffres maîtrisés (aucune activité héritée des sections précédentes).
+const kb = await ouvrirBase(process.argv[2], {
+  avant: {
+    "20261226100000": async (d) => {
+      await d.exec(`
+        insert into auth.users (id, email) select id, 'k' || right(id::text, 2) || '@test'
+          from (values ('${ANCIEN}'::uuid), ('${SUPPORT}'), ('${ANALYSTE}'), ('${COMMERCANT}')) v(id);
+        update public.profiles set role = 'admin' where id = '${ANCIEN}';
+      `);
+    },
+  },
+});
+await comme(kb, ANCIEN, `select public.definir_role_equipe('${SUPPORT}', 'support', true)`);
+await comme(kb, ANCIEN, `select public.definir_role_equipe('${ANALYSTE}', 'analyste', true)`);
+const tenterK = async (uid, sql) => { try { await comme(kb, uid, sql); return "ok"; } catch (e) { return e.code ?? e.message; } };
+const anonK = async (sql) => {
+  await kb.exec(`set role anon; select set_config('test.uid', '', false);`);
+  try { await kb.query(sql); return "ok"; } catch (e) { return e.code ?? e.message; } finally { await kb.exec(`reset role;`); }
+};
+const kpis = async (uid = ANALYSTE) => (await comme(kb, uid, `select public.admin_kpis() k`))[0].k;
+const MOIS_PRECEDENT = `date_trunc('month', now()) - interval '20 days'`;
+
+// Fiches des membres : toutes créées aujourd'hui, jamais de vente ; le support
+// a de l'activité le mois dernier et ce mois-ci ; l'analyste est « suspendu ».
+await kb.exec(`
+  insert into public.commercants (id, nom_commerce)
+    values ('${ANCIEN}', 'Fiche SA'), ('${SUPPORT}', 'Fiche support'), ('${ANALYSTE}', 'Fiche analyste')
+    on conflict (id) do nothing;
+  update public.commercants set actif = false where id = '${ANALYSTE}';
+  delete from public.commercants where id = '${COMMERCANT}';
+  insert into public.ventes (commercant_id, description, prix_unitaire, montant_total, created_at)
+    values ('${SUPPORT}', 'vs1', 1, 1, ${MOIS_PRECEDENT}), ('${SUPPORT}', 'vs2', 1, 1, now());
+`);
+verifier("kpis v2 : fiches des membres présentes", (await kb.query(`select count(*)::int n from public.commercants`)).rows[0].n, 3);
+const k0 = await kpis();
+verifier("kpis v2 : base sans boutique, tout à zéro malgré les fiches des membres",
+  [k0.total_commercants, k0.commercants_actifs, k0.nouveaux_inscrits_7j, k0.inactifs_14j, k0.actives_14j, k0.jamais_vendu, k0.suspendus, k0.nouveaux_30j],
+  [0, 0, 0, 0, 0, 0, 0, 0]);
+verifier("retention null quand personne le mois dernier (membre actif le mois dernier ignoré)", k0.retention, null);
+verifier("kpis v2 : inscriptions par jour sans les membres", k0.inscriptions_par_jour.reduce((s, j) => s + j.count, 0), 0);
+const c0 = (await comme(kb, ANALYSTE, `select public.admin_activite_compteurs() c`))[0].c;
+verifier("admin_activite_compteurs : membres exclus", c0, { total: 0, actifs: 0, inactifs: 0, jamais_vendu: 0 });
+verifier("admin_activite_commercants : membres exclus", (await comme(kb, SUPPORT, `select id from public.admin_activite_commercants('tous', null, 100, 0)`)).length, 0);
+
+// Sept boutiques :
+//   S1, S2 : vente le mois dernier et ce mois-ci ; S3 : dépense le mois dernier
+//   et vente ce mois-ci ; S4 : mouvement de caisse le mois dernier seulement ;
+//   S5 : inscrite il y a 10 jours, vente ce mois-ci seulement ;
+//   S6 : inscrite il y a 40 jours, rien, suspendue ; S7 : inscrite il y a 5 jours, rien.
+const S = (i) => `40000000-0000-0000-0000-${String(i).padStart(12, "0")}`;
+await kb.exec(`
+  insert into auth.users (id, email) select ('40000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, 's' || i || '@test' from generate_series(1, 7) i;
+  insert into public.commercants (id, nom_commerce) select id, 'x' from auth.users where email like 's%@test' on conflict (id) do nothing;
+  update public.commercants c set nom_commerce = 'Boutique ' || right(c.id::text, 1),
+    created_at = now() - case right(c.id::text, 1) when '5' then interval '10 days' when '6' then interval '40 days' when '7' then interval '5 days' else interval '60 days' end,
+    actif = right(c.id::text, 1) <> '6'
+  where c.id::text like '40000000-%';
+  insert into public.ventes (commercant_id, description, prix_unitaire, montant_total, created_at) values
+    ('${S(1)}', 'a', 1, 1, ${MOIS_PRECEDENT}), ('${S(1)}', 'b', 1, 1, now()),
+    ('${S(2)}', 'a', 1, 1, ${MOIS_PRECEDENT}), ('${S(2)}', 'b', 1, 1, now()),
+    ('${S(3)}', 'b', 1, 1, now()),
+    ('${S(5)}', 'b', 1, 1, now());
+  insert into public.depenses (commercant_id, libelle, montant, created_at) values ('${S(3)}', 'loyer', 1, ${MOIS_PRECEDENT});
+  insert into public.caisse (commercant_id, type_mouvement, montant, created_at) values ('${S(4)}', 'entree', 1, ${MOIS_PRECEDENT});
+`);
+const k1 = await kpis();
+verifier("anciens champs inchangés (hors membres)",
+  [k1.total_commercants, k1.commercants_actifs, k1.nouveaux_inscrits_7j, k1.inactifs_14j, k1.inscriptions_par_jour.length, k1.inscriptions_par_jour.reduce((s, j) => s + j.count, 0)],
+  [7, 6, 1, 2, 30, 2]);
+verifier("anciens champs : ca_cumule_mois toujours présent", typeof Number(k1.ca_cumule_mois), "number");
+verifier("jamais_vendu compte les inscrits sans aucune vente (S4 : caisse seule, S6, S7)", k1.jamais_vendu, 3);
+verifier("suspendus compte actif=false", k1.suspendus, 1);
+verifier("nouveaux_30j", k1.nouveaux_30j, 2);
+verifier("actives_14j : compte actif et activité sur 14 jours", k1.actives_14j, 5);
+verifier("retention : 3 boutiques encore actives sur 4 actives le mois dernier", k1.retention, 0.75);
+verifier("kpis v2 : clés exactes", Object.keys(k1).sort(),
+  ["actives_14j", "ca_cumule_mois", "commercants_actifs", "inactifs_14j", "inscriptions_par_jour", "jamais_vendu", "nouveaux_30j", "nouveaux_inscrits_7j", "retention", "suspendus", "total_commercants"]);
+const c1 = (await comme(kb, ANALYSTE, `select public.admin_activite_compteurs() c`))[0].c;
+verifier("admin_activite_compteurs : boutiques seulement", c1, { total: 7, actifs: 5, inactifs: 2, jamais_vendu: 3 });
+const ids1 = (await comme(kb, SUPPORT, `select id from public.admin_activite_commercants('tous', null, 100, 0)`)).map((r) => r.id);
+verifier("admin_activite_commercants : 7 boutiques, aucun membre", [ids1.length, ids1.some((i) => [ANCIEN, SUPPORT, ANALYSTE].includes(i))], [7, false]);
+
+// Un membre de plus (avec sa fiche) ne change aucun chiffre.
+const NOUVEAU = U(20);
+await kb.exec(`
+  insert into auth.users (id, email) values ('${NOUVEAU}', 'nouveau@test');
+  insert into public.commercants (id, nom_commerce) values ('${NOUVEAU}', 'Fiche nouveau') on conflict (id) do nothing;
+`);
+const k1bis = await kpis();
+verifier("jeu de test : la fiche du futur membre compte avant son ajout", [k1bis.total_commercants, k1bis.jamais_vendu], [8, 4]);
+await comme(kb, ANCIEN, `select public.definir_role_equipe('${NOUVEAU}', 'support', true)`);
+verifier("ajout d'un membre : kpis identiques", await kpis(), k1);
+verifier("ajout d'un membre : compteurs identiques", (await comme(kb, ANALYSTE, `select public.admin_activite_compteurs() c`))[0].c, c1);
+await comme(kb, ANCIEN, `select public.definir_role_equipe('${NOUVEAU}', 'support', false)`);
+verifier("membre désactivé : toujours exclu", await kpis(), k1);
+
+// Rétention arrondie à 4 décimales : S1, S2, S3 actives le mois dernier, S3 plus ce mois-ci.
+await kb.exec(`delete from public.ventes where commercant_id = '${S(3)}'; insert into public.ventes (commercant_id, description, prix_unitaire, montant_total, created_at) values ('${S(3)}', 'a', 1, 1, ${MOIS_PRECEDENT});`);
+await kb.exec(`delete from public.depenses where commercant_id = '${S(3)}'; delete from public.caisse where commercant_id = '${S(4)}'`);
+verifier("retention : 2 sur 3, arrondie", (await kpis()).retention, 0.6667);
+
+// Droits : tableau_bord.voir.
+for (const [nom, uid] of [["analyste", ANALYSTE], ["support", SUPPORT], ["super admin", ANCIEN]]) {
+  verifier(`admin_kpis v2 : ${nom} autorisé`, await tenterK(uid, `select public.admin_kpis()`), "ok");
+}
+verifier("admin_kpis v2 : commerçant refusé", await tenterK(S(1), `select public.admin_kpis()`), "42501");
+verifier("admin_kpis v2 : uid vide refusé", await tenterK(null, `select public.admin_kpis()`), "42501");
+verifier("admin_kpis v2 : rôle anon refusé", await anonK(`select public.admin_kpis()`), "42501");
+verifier("admin_kpis v2 : membre désactivé refusé", await tenterK(NOUVEAU, `select public.admin_kpis()`), "42501");
+
+// Dernières inscriptions : noms des boutiques, donc boutiques.voir.
+const dernieres = await comme(kb, SUPPORT, `select * from public.admin_dernieres_inscriptions(3)`);
+verifier("dernières inscriptions : colonnes", Object.keys(dernieres[0]), ["id", "nom_commerce", "cree_le"]);
+verifier("dernières inscriptions : les plus récentes d'abord, sans membre", dernieres.map((r) => r.id), [S(7), S(5), S(6)]);
+await kb.exec(`
+  insert into auth.users (id, email) select ('41000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, 't' || i || '@test' from generate_series(1, 25) i;
+  insert into public.commercants (id, nom_commerce) select id, 'y' from auth.users where email like 't%@test' on conflict (id) do nothing;
+`);
+verifier("dernières inscriptions : limite plafonnée à 20", (await comme(kb, ANCIEN, `select count(*)::int n from public.admin_dernieres_inscriptions(5000)`))[0].n, 20);
+verifier("dernières inscriptions : limite nulle = 10", (await comme(kb, ANCIEN, `select count(*)::int n from public.admin_dernieres_inscriptions(null)`))[0].n, 10);
+verifier("dernières inscriptions : limite négative = 1", (await comme(kb, ANCIEN, `select count(*)::int n from public.admin_dernieres_inscriptions(-5)`))[0].n, 1);
+verifier("dernières inscriptions : analyste refusé", await tenterK(ANALYSTE, `select * from public.admin_dernieres_inscriptions(5)`), "42501");
+verifier("dernières inscriptions : commerçant refusé", await tenterK(S(1), `select * from public.admin_dernieres_inscriptions(5)`), "42501");
+verifier("dernières inscriptions : uid vide refusé", await tenterK(null, `select * from public.admin_dernieres_inscriptions(5)`), "42501");
+verifier("dernières inscriptions : rôle anon refusé", await anonK(`select * from public.admin_dernieres_inscriptions(5)`), "42501");
 
 terminer();
