@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:sql": "node supabase/tests/migrations.test.mjs supabase/migrations",
+    "test:sql:admin": "node supabase/tests/admin.test.mjs supabase/migrations",
     "test:ip": "node supabase/tests/ip.test.mjs"
   },
   "dependencies": {

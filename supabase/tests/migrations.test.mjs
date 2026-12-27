@@ -50,6 +50,7 @@ await db.exec(`
 await db.exec(`
   insert into public.profiles (id, role, nom) values ('${ADMIN}', 'admin', 'Admin')
     on conflict (id) do update set role = 'admin';
+  insert into public.equipe_admin (user_id, role) values ('${ADMIN}', 'super_admin') on conflict do nothing;
   delete from public.commercants where id = '${ADMIN}';
 `);
 const nbCommercants = (await db.query(`select count(*)::int n from public.commercants`)).rows[0].n;
