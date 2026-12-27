@@ -62,6 +62,19 @@ export type Database = {
         Update: Partial<Database["public"]["Tables"]["profiles"]["Insert"]>;
         Relationships: [];
       };
+      // Voir migration 20261226100000_equipe_admin_permissions (lecture seule).
+      equipe_admin: {
+        Row: {
+          user_id: string;
+          role: string;
+          actif: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
       commercants: {
         Row: CommercantRow;
         Insert: {
@@ -383,6 +396,10 @@ export type Database = {
       a_permission: {
         Args: { p: string };
         Returns: boolean;
+      };
+      definir_role_equipe: {
+        Args: { p_user: string; p_role: string; p_actif: boolean };
+        Returns: undefined;
       };
       // Voir migration 20261226110000_audit_inalterable.
       journaliser_admin: {
