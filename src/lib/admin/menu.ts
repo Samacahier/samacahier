@@ -24,8 +24,7 @@ export const PERMISSIONS_PAR_ROLE: Record<RoleEquipe, readonly string[]> = {
   analyste: ["tableau_bord.voir"],
 };
 
-// La page /admin/utilisateurs arrive plus tard : le lien reste masqué d'ici là.
-export const UTILISATEURS_DISPONIBLE = false;
+export const UTILISATEURS_DISPONIBLE = true;
 
 export type EntreeMenu = {
   href: string;
