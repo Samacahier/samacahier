@@ -7,7 +7,7 @@ import { obtenirOrigineSite } from "@/lib/site-url";
 
 const FORMAT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Notifie chaque admin ayant activé "Nouveau commerçant inscrit" (Mon
+// Notifie chaque membre de l'équipe ayant activé "Nouveau commerçant inscrit" (Mon
 // compte > Notifications), juste après l'inscription (appelé depuis
 // /register après un signUp réussi). Utilise le client service_role : le
 // nouveau commerçant n'a pas le droit de lire les profils admin via RLS.
@@ -35,10 +35,21 @@ export async function notifierAdminNouveauCommercant(commercantId: string) {
   const commerce = reservation?.[0];
   if (!commerce) return; // déjà notifié, trop ancien ou inexistant
 
+  // Destinataires : membres actifs de l'équipe qui voient les boutiques
+  // (l'e-mail donne le nom du commerce et un lien vers sa fiche, que
+  // l'Analyste ne voit pas) et ont activé la notification.
+  const { data: equipe } = await admin
+    .from("equipe_admin")
+    .select("user_id")
+    .eq("actif", true)
+    .in("role", ["super_admin", "support"]);
+  const idsEquipe = (equipe ?? []).map((m) => m.user_id);
+  if (idsEquipe.length === 0) return;
+
   const { data: admins } = await admin
     .from("profiles")
     .select("id")
-    .eq("role", "admin")
+    .in("id", idsEquipe)
     .eq("notif_nouveau_commercant", true);
 
   if (!admins || admins.length === 0) return;

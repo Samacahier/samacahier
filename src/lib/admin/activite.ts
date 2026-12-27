@@ -37,7 +37,7 @@ export async function listActivite(params: {
   recherche?: string;
   limite: number;
   decalage: number;
-}): Promise<{ lignes: ActiviteCommercantSql[]; total: number }> {
+}): Promise<{ lignes: ActiviteCommercantSql[]; total: number; autorise: boolean }> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("admin_activite_commercants", {
     p_filtre: params.filtre,
@@ -45,9 +45,11 @@ export async function listActivite(params: {
     p_limite: params.limite,
     p_decalage: params.decalage,
   });
+  // Sans boutiques.voir (Analyste) : compteurs seulement, pas de liste.
+  if (error?.code === "42501") return { lignes: [], total: 0, autorise: false };
   if (error) throw new Error(error.message);
   const lignes = data ?? [];
-  return { lignes, total: lignes.length ? Number(lignes[0].total) : 0 };
+  return { lignes, total: lignes.length ? Number(lignes[0].total) : 0, autorise: true };
 }
 
 // Nombre de jours écoulés depuis une date (null si jamais).

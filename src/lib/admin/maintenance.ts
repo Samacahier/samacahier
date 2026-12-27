@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { journaliser } from "@/lib/admin/audit";
 import { exigerPermission } from "@/lib/admin/permissions";
 import { messageErreur } from "@/lib/utils/erreurs";
 
@@ -27,37 +26,21 @@ export async function getEtatMaintenance(): Promise<EtatMaintenance> {
   };
 }
 
-// Active / désactive le mode maintenance (Super Admin uniquement : la RLS
-// l'impose aussi ; la vérification ici donne un message clair et journalise
-// le refus).
+// Active / désactive le mode maintenance (Super Admin uniquement). La
+// fonction SQL admin_definir_maintenance revérifie la permission et
+// journalise le succès ; la vérification ici donne un message clair et
+// journalise le refus.
 export async function definirMaintenance(active: boolean, message: string | null) {
   const droit = await exigerPermission("equipe.gerer", { type: "plateforme", id: "maintenance" });
   if ("error" in droit) return { error: droit.error };
+  if (typeof active !== "boolean") return { error: "Demande invalide." };
 
   const supabase = await createClient();
-
-  const messageNettoye = message?.trim() || null;
-
-  const { error } = await supabase
-    .from("parametres_plateforme")
-    .update({
-      maintenance_active: active,
-      maintenance_message: messageNettoye,
-      updated_at: new Date().toISOString(),
-      updated_by: droit.adminId,
-    })
-    .eq("id", 1);
-
-  if (error) return { error: messageErreur(error, "admin") };
-
-  await journaliser({
-    action: active ? "maintenance_activee" : "maintenance_desactivee",
-    cibleType: "plateforme",
-    resultat: "succes",
-    detail: active
-      ? `Mode maintenance activé${messageNettoye ? ` — « ${messageNettoye} »` : ""}`
-      : "Mode maintenance désactivé",
+  const { error } = await supabase.rpc("admin_definir_maintenance", {
+    p_actif: active,
+    p_message: typeof message === "string" ? message.trim() || null : null,
   });
+  if (error) return { error: messageErreur(error, "admin") };
 
   revalidatePath("/admin/vue-ensemble");
   return { error: null };

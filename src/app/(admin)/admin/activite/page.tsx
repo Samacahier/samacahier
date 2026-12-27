@@ -43,7 +43,7 @@ export default async function AdminActivitePage({
   const q = params.q?.trim() || undefined;
   const page = Math.max(1, Number(params.page) || 1);
 
-  const [compteurs, { lignes, total }] = await Promise.all([
+  const [compteurs, { lignes, total, autorise }] = await Promise.all([
     getCompteursActivite(),
     listActivite({ filtre, recherche: q, limite: PAR_PAGE, decalage: (page - 1) * PAR_PAGE }),
   ]);
@@ -86,28 +86,36 @@ export default async function AdminActivitePage({
             </Link>
           ))}
         </nav>
-        <form action="/admin/activite" className="flex flex-1 gap-2 lg:justify-end">
-          {filtre !== "inactifs" && <input type="hidden" name="filtre" value={filtre} />}
-          <input
-            type="search"
-            name="q"
-            defaultValue={q}
-            placeholder="Nom, e-mail ou téléphone"
-            className="w-full rounded-xl border border-line bg-card px-3 py-2 text-ink lg:max-w-xs"
-          />
-          <button type="submit" className="rounded-xl bg-secondary px-4 py-2 text-sm font-medium text-ink">
-            Chercher
-          </button>
-        </form>
-        <a
-          href={lien(filtre, q, 1, "/admin/activite/export")}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white"
-        >
-          <Download className="h-4 w-4" /> Exporter (CSV / Excel)
-        </a>
+        {autorise && (
+          <>
+            <form action="/admin/activite" className="flex flex-1 gap-2 lg:justify-end">
+              {filtre !== "inactifs" && <input type="hidden" name="filtre" value={filtre} />}
+              <input
+                type="search"
+                name="q"
+                defaultValue={q}
+                placeholder="Nom, e-mail ou téléphone"
+                className="w-full rounded-xl border border-line bg-card px-3 py-2 text-ink lg:max-w-xs"
+              />
+              <button type="submit" className="rounded-xl bg-secondary px-4 py-2 text-sm font-medium text-ink">
+                Chercher
+              </button>
+            </form>
+            <a
+              href={lien(filtre, q, 1, "/admin/activite/export")}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white"
+            >
+              <Download className="h-4 w-4" /> Exporter (CSV / Excel)
+            </a>
+          </>
+        )}
       </div>
 
-      {lignes.length === 0 ? (
+      {!autorise ? (
+        <p className="rounded-2xl border border-line bg-card p-8 text-center text-ink-muted">
+          Votre rôle donne accès aux compteurs seulement, pas à la liste des commerçants.
+        </p>
+      ) : lignes.length === 0 ? (
         <p className="rounded-2xl border border-line bg-card p-8 text-center text-ink-muted">
           Aucun commerçant dans cette liste.
         </p>

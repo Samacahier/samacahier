@@ -83,6 +83,14 @@ export async function sendCommercantEmail(commercantId: string, objet: string, m
   return envoyerEmail({ to: [data.user.email], subject: objet, html });
 }
 
+// Messages de admin_reinitialiser_code (voir 20261226160000).
+function messageErreurCode(message: string, parDefaut: string): string {
+  if (message === "aucun_code") return "Ce commerçant n'a pas encore utilisé l'application.";
+  if (message === "compte_equipe") return "Les comptes de l'équipe admin ne se gèrent pas depuis la fiche boutique.";
+  if (message === "motif_requis") return MESSAGE_MOTIF_REQUIS;
+  return parDefaut;
+}
+
 export type ReinitialisationCode = {
   error: string | null;
   code?: string;
@@ -113,14 +121,7 @@ export async function reinitialiserCodeApp(
     p_liberer_numero: false,
     p_motif: motifNet,
   });
-  if (error) {
-    return {
-      error:
-        error.message === "aucun_code"
-          ? "Ce commerçant n'a pas encore utilisé l'application."
-          : "Impossible de réinitialiser le code.",
-    };
-  }
+  if (error) return { error: messageErreurCode(error.message, "Impossible de réinitialiser le code.") };
   const ligne = data?.[0];
   if (!ligne?.code || !ligne.telephone) return { error: "Impossible de réinitialiser le code." };
 
@@ -148,14 +149,7 @@ export async function libererNumeroApp(commercantId: string, motif: string) {
     p_liberer_numero: true,
     p_motif: motifNet,
   });
-  if (error) {
-    return {
-      error:
-        error.message === "aucun_code"
-          ? "Ce commerçant n'a pas encore utilisé l'application."
-          : "Impossible de libérer le numéro.",
-    };
-  }
+  if (error) return { error: messageErreurCode(error.message, "Impossible de libérer le numéro.") };
 
   return { error: null };
 }

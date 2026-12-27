@@ -87,6 +87,20 @@ export function lireFiltresJournal(params: Params): FiltresJournal {
   };
 }
 
+// journaliser_admin attend un uuid : un identifiant venu du navigateur (ou
+// un repère comme « maintenance ») ferait échouer l'écriture, donc perdre le
+// refus. Il passe alors dans le détail, coupé à 100 caractères.
+export function cibleJournal(
+  cibleId: string | undefined,
+  detail: string | undefined,
+): { cibleId: string | null; detail: string | null } {
+  if (cibleId === undefined || UUID.test(cibleId)) {
+    return { cibleId: cibleId ?? null, detail: detail ?? null };
+  }
+  const repere = `cible=${String(cibleId).slice(0, 100)}`;
+  return { cibleId: null, detail: detail ? `${detail} ${repere}` : repere };
+}
+
 export function hrefJournal(filtres: FiltresJournal, page: number): string {
   const query = new URLSearchParams();
   for (const cle of ["admin", "action", "cible", "du", "au"] as const) {

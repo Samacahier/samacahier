@@ -37,13 +37,7 @@ export async function definirRoleEquipe(userId: string, role: RoleEquipe, actif:
     return { error: messageErreurEquipe(error.code) };
   }
 
-  await journaliser({
-    action: "definir_role_equipe",
-    cibleType: cible.type,
-    cibleId: userId,
-    resultat: "succes",
-    detail,
-  });
+  // Le succès est journalisé par definir_role_equipe, dans la même transaction.
   revalidatePath("/admin/equipe");
   return { error: null };
 }

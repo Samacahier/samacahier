@@ -448,6 +448,11 @@ export type Database = {
         Args: { p_id: string; p_actif: boolean; p_motif: string };
         Returns: boolean;
       };
+      // Voir migration 20261226160000_correctifs_revue_finale (equipe.gerer).
+      admin_definir_maintenance: {
+        Args: { p_actif: boolean; p_message?: string | null };
+        Returns: boolean;
+      };
       admin_soldes_initiaux: {
         Args: { p_id: string };
         Returns: { solde_initial_caisse: number; solde_initial_poche: number }[];

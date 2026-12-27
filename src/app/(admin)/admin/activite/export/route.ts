@@ -9,12 +9,13 @@ export async function GET(request: NextRequest) {
   const filtre = lireFiltre(params.get("filtre") ?? undefined);
 
   try {
-    const { lignes } = await listActivite({
+    const { lignes, autorise } = await listActivite({
       filtre,
       recherche: params.get("q") ?? undefined,
       limite: 10000,
       decalage: 0,
     });
+    if (!autorise) return NextResponse.json({ erreur: "Export non autorisé" }, { status: 403 });
     const jour = new Date().toISOString().slice(0, 10);
     return new NextResponse(versCsv(lignes), {
       headers: {
