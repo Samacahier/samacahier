@@ -4,34 +4,18 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { updateCommercant } from "@/lib/commercants/queries";
 import { journaliser } from "@/lib/admin/audit";
+import { exigerPermission } from "@/lib/admin/permissions";
+import { MESSAGE_MOTIF_REQUIS, motifValide, nettoyerMotif } from "@/lib/admin/motif";
 import { echapperHtml, rendreEmailHtml } from "@/lib/email/template";
 import { envoyerEmail } from "@/lib/email/resend";
 
-async function verifierAdmin(): Promise<{ error: string | null; adminId: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return { error: "Non authentifié.", adminId: null };
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin") {
-    return { error: "Action réservée à l'administrateur.", adminId: null };
-  }
-
-  return { error: null, adminId: user.id };
-}
-
-// Active ou désactive un compte commerçant, journalisé dans admin_logs.
-export async function toggleCommercantActif(commercantId: string, actif: boolean) {
-  const { error: erreurAuth, adminId } = await verifierAdmin();
-  if (erreurAuth || !adminId) return { error: erreurAuth };
+// Active ou désactive un compte commerçant ; motif obligatoire, journalisé.
+export async function toggleCommercantActif(commercantId: string, actif: boolean, motif: string) {
+  const motifNet = nettoyerMotif(motif);
+  const cible = { type: "boutique", id: commercantId };
+  const droit = await exigerPermission("boutiques.suspendre", cible, motifNet);
+  if ("error" in droit) return { error: droit.error };
+  if (!motifValide(motifNet)) return { error: MESSAGE_MOTIF_REQUIS };
 
   const { error } = await updateCommercant(commercantId, { actif });
   if (error) return { error };
@@ -56,6 +40,7 @@ export async function toggleCommercantActif(commercantId: string, actif: boolean
     cibleId: commercantId,
     resultat: "succes",
     detail: actif ? "Compte réactivé" : "Compte désactivé",
+    motif: motifNet,
   });
 
   return { error: null };
@@ -64,8 +49,8 @@ export async function toggleCommercantActif(commercantId: string, actif: boolean
 // Envoie un email au commerçant (adresse de connexion réelle, récupérée
 // via l'API admin) depuis sa fiche, via Resend.
 export async function sendCommercantEmail(commercantId: string, objet: string, message: string) {
-  const { error: erreurAuth } = await verifierAdmin();
-  if (erreurAuth) return { error: erreurAuth };
+  const droit = await exigerPermission("boutiques.voir", { type: "boutique", id: commercantId });
+  if ("error" in droit) return { error: droit.error };
 
   const admin = createAdminClient();
   const { data, error: userError } = await admin.auth.admin.getUserById(commercantId);
@@ -91,9 +76,18 @@ export type ReinitialisationCode = {
 // Réinitialise le code de l'app d'un commerçant : code provisoire de 4
 // chiffres valable 24 h, renvoyé une seule fois (jamais journalisé ni
 // stocké en clair). Journal : écrit par la fonction SQL, sans le code.
-export async function reinitialiserCodeApp(commercantId: string): Promise<ReinitialisationCode> {
-  const { error: erreurAuth, adminId } = await verifierAdmin();
-  if (erreurAuth || !adminId) return { error: erreurAuth };
+export async function reinitialiserCodeApp(
+  commercantId: string,
+  motif: string,
+): Promise<ReinitialisationCode> {
+  const motifNet = nettoyerMotif(motif);
+  const droit = await exigerPermission(
+    "comptes.reinitialiser",
+    { type: "boutique", id: commercantId },
+    motifNet,
+  );
+  if ("error" in droit) return { error: droit.error };
+  if (!motifValide(motifNet)) return { error: MESSAGE_MOTIF_REQUIS };
 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("admin_reinitialiser_code", {
@@ -115,14 +109,28 @@ export async function reinitialiserCodeApp(commercantId: string): Promise<Reinit
   const message = `Bonjour, voici votre code provisoire Sama Cahier : ${ligne.code}. Il est valable 24 h. À la connexion, l'app vous demandera d'en choisir un nouveau.`;
   const whatsappUrl = `https://wa.me/${ligne.telephone}?text=${encodeURIComponent(message)}`;
 
+  await journaliser({
+    action: "motif_reinitialisation_code",
+    cibleType: "boutique",
+    cibleId: commercantId,
+    resultat: "succes",
+    motif: motifNet,
+  });
+
   return { error: null, code: ligne.code, telephone: ligne.telephone, whatsappUrl };
 }
 
 // Libère le numéro d'un commerçant (supprime son code) : il pourra
 // réutiliser ce numéro avec un nouveau compte.
-export async function libererNumeroApp(commercantId: string) {
-  const { error: erreurAuth, adminId } = await verifierAdmin();
-  if (erreurAuth || !adminId) return { error: erreurAuth };
+export async function libererNumeroApp(commercantId: string, motif: string) {
+  const motifNet = nettoyerMotif(motif);
+  const droit = await exigerPermission(
+    "comptes.reinitialiser",
+    { type: "boutique", id: commercantId },
+    motifNet,
+  );
+  if ("error" in droit) return { error: droit.error };
+  if (!motifValide(motifNet)) return { error: MESSAGE_MOTIF_REQUIS };
 
   const supabase = await createClient();
   const { error } = await supabase.rpc("admin_reinitialiser_code", {
@@ -137,6 +145,14 @@ export async function libererNumeroApp(commercantId: string) {
           : "Impossible de libérer le numéro.",
     };
   }
+
+  await journaliser({
+    action: "motif_liberation_numero",
+    cibleType: "boutique",
+    cibleId: commercantId,
+    resultat: "succes",
+    motif: motifNet,
+  });
 
   return { error: null };
 }

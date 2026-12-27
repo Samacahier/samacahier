@@ -63,7 +63,7 @@ export async function proxy(request: NextRequest) {
   }
 
   if (enMaintenance && !exempteMaintenance) {
-    const estAdmin = user ? await estAdministrateur(supabase, user.id) : false;
+    const estAdmin = user ? await estAdministrateur(supabase) : false;
     if (!estAdmin) {
       const reecriture = NextResponse.rewrite(new URL("/maintenance", request.url), {
         status: 503,
@@ -86,7 +86,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(new URL("/admin", request.url));
     }
 
-    if (!(await estAdministrateur(supabase, user.id))) {
+    if (!(await estAdministrateur(supabase))) {
       return NextResponse.redirect(new URL("/admin", request.url));
     }
   } else if (isCommercantRoute && !user) {
@@ -114,13 +114,11 @@ async function estCommercantActif(supabase: ClientProxy, userId: string): Promis
 
 type ClientProxy = ReturnType<typeof createServerClient<Database>>;
 
-async function estAdministrateur(supabase: ClientProxy, userId: string): Promise<boolean> {
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", userId)
-    .single();
-  return profile?.role === "admin";
+// Tout membre actif de l'équipe (quel que soit son rôle) accède à /admin ;
+// les permissions fines sont vérifiées côté serveur par les actions.
+async function estAdministrateur(supabase: ClientProxy): Promise<boolean> {
+  const { data } = await supabase.rpc("role_equipe");
+  return typeof data === "string" && data.length > 0;
 }
 
 // L'état de maintenance est lu à chaque requête : on le garde 15 s en

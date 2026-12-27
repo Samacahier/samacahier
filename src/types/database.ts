@@ -375,6 +375,15 @@ export type Database = {
         Args: { p_user_id: string; p_liberer_numero?: boolean };
         Returns: { code: string | null; telephone: string }[];
       };
+      // Voir migration 20261226100000_equipe_admin_permissions.
+      role_equipe: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
+      };
+      a_permission: {
+        Args: { p: string };
+        Returns: boolean;
+      };
       // Voir migration 20261226110000_audit_inalterable.
       journaliser_admin: {
         Args: {

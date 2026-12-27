@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import type { RoleEquipe } from "@/lib/admin/permissions";
 
-export default function AdminSidebar() {
+// `role` : le menu sera adapté au rôle dans une tâche suivante.
+export default function AdminSidebar({ role }: { role: RoleEquipe | null }) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -25,7 +27,7 @@ export default function AdminSidebar() {
   ];
 
   return (
-    <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-line bg-card p-7 lg:flex">
+    <aside data-role={role ?? undefined} className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-line bg-card p-7 lg:flex">
       <div className="mb-10 text-2xl font-semibold text-ink">
         Sama<span className="text-accent">·</span>Cahier
       </div>

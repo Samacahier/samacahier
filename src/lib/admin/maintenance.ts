@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { journaliser } from "@/lib/admin/audit";
+import { exigerPermission } from "@/lib/admin/permissions";
 import { messageErreur } from "@/lib/utils/erreurs";
 
 export type EtatMaintenance = {
@@ -26,22 +27,14 @@ export async function getEtatMaintenance(): Promise<EtatMaintenance> {
   };
 }
 
-// Active / désactive le mode maintenance. La RLS n'autorise l'UPDATE qu'à
-// un admin ; on vérifie quand même le rôle pour renvoyer un message clair,
-// et l'action est journalisée dans admin_logs.
+// Active / désactive le mode maintenance (Super Admin uniquement : la RLS
+// l'impose aussi ; la vérification ici donne un message clair et journalise
+// le refus).
 export async function definirMaintenance(active: boolean, message: string | null) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "Non authentifié." };
+  const droit = await exigerPermission("equipe.gerer", { type: "plateforme", id: "maintenance" });
+  if ("error" in droit) return { error: droit.error };
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-  if (profile?.role !== "admin") return { error: "Action réservée à l'administrateur." };
+  const supabase = await createClient();
 
   const messageNettoye = message?.trim() || null;
 
@@ -51,7 +44,7 @@ export async function definirMaintenance(active: boolean, message: string | null
       maintenance_active: active,
       maintenance_message: messageNettoye,
       updated_at: new Date().toISOString(),
-      updated_by: user.id,
+      updated_by: droit.adminId,
     })
     .eq("id", 1);
 

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Menu, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import type { RoleEquipe } from "@/lib/admin/permissions";
 
 const LIENS = [
   { href: "/admin/vue-ensemble", label: "Vue d'ensemble" },
@@ -18,7 +19,7 @@ const LIENS = [
 // En-tête sticky mobile (<1024px) pour l'espace admin : AdminSidebar est
 // masquée en dessous de 1024px (lg:flex), ce qui ne laissait aucun moyen
 // de naviguer sur téléphone.
-export default function AdminMobileHeader() {
+export default function AdminMobileHeader({ role }: { role: RoleEquipe | null }) {
   const pathname = usePathname();
   const router = useRouter();
   const [ouvert, setOuvert] = useState(false);
@@ -32,7 +33,7 @@ export default function AdminMobileHeader() {
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-30 flex h-[72px] items-center justify-between border-b border-line bg-card px-6 lg:hidden">
+      <header data-role={role ?? undefined} className="fixed inset-x-0 top-0 z-30 flex h-[72px] items-center justify-between border-b border-line bg-card px-6 lg:hidden">
         <span className="text-[17px] font-extrabold text-ink">
           Sama<span className="text-accent">·</span>Cahier
         </span>
