@@ -291,6 +291,12 @@ export type Database = {
           commercant_id: string | null;
           detail: string | null;
           created_at: string;
+          role_au_moment: string | null;
+          cible_type: string | null;
+          cible_id: string | null;
+          resultat: "succes" | "refus" | "erreur" | null;
+          session_ref: string | null;
+          motif: string | null;
         };
         Insert: {
           id?: string;
@@ -299,6 +305,12 @@ export type Database = {
           commercant_id?: string | null;
           detail?: string | null;
           created_at?: string;
+          role_au_moment?: string | null;
+          cible_type?: string | null;
+          cible_id?: string | null;
+          resultat?: "succes" | "refus" | "erreur" | null;
+          session_ref?: string | null;
+          motif?: string | null;
         };
         Update: Partial<Database["public"]["Tables"]["admin_logs"]["Insert"]>;
         Relationships: [];
@@ -374,6 +386,18 @@ export type Database = {
       admin_reinitialiser_code: {
         Args: { p_user_id: string; p_liberer_numero?: boolean };
         Returns: { code: string | null; telephone: string }[];
+      };
+      // Voir migration 20261226110000_audit_inalterable.
+      journaliser_admin: {
+        Args: {
+          p_action: string;
+          p_cible_type: string | null;
+          p_cible_id: string | null;
+          p_resultat: "succes" | "refus" | "erreur";
+          p_detail?: string | null;
+          p_motif?: string | null;
+        };
+        Returns: string;
       };
       admin_ca_par_commercant: {
         Args: { p_debut: string; p_fin: string; p_commercant_ids?: string[] };

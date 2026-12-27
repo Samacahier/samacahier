@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { journaliser } from "@/lib/admin/audit";
 import { messageErreur } from "@/lib/utils/erreurs";
 
 export type EtatMaintenance = {
@@ -56,10 +57,10 @@ export async function definirMaintenance(active: boolean, message: string | null
 
   if (error) return { error: messageErreur(error, "admin") };
 
-  await supabase.from("admin_logs").insert({
-    admin_id: user.id,
+  await journaliser({
     action: active ? "maintenance_activee" : "maintenance_desactivee",
-    commercant_id: null,
+    cibleType: "plateforme",
+    resultat: "succes",
     detail: active
       ? `Mode maintenance activé${messageNettoye ? ` — « ${messageNettoye} »` : ""}`
       : "Mode maintenance désactivé",

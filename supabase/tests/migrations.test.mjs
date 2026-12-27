@@ -612,23 +612,24 @@ verifier("I5: choisir son code supprime l'échéance",
   (await db.query(`select doit_changer, expire_le from public.codes_acces where user_id = $1`, [U2])).rows[0], { doit_changer: false, expire_le: null });
 
 // I6 : le journal admin est écrit par la fonction (même transaction), sans code.
-await db.query(`delete from public.admin_logs`);
+// Le journal est inaltérable : on mesure à partir du nombre de lignes déjà présentes.
+const logsAvant = (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n;
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
 const codeJournal = (await reinit(U2)).rows[0].code;
 await db.exec(`reset role;`);
-let journal = (await db.query(`select admin_id, action, detail from public.admin_logs`)).rows;
+let journal = (await db.query(`select admin_id, action, detail from public.admin_logs order by created_at, id offset $1`, [logsAvant])).rows;
 verifier("I6: une ligne de journal pour la réinitialisation", [journal.length, journal[0]?.action, journal[0]?.admin_id], [1, "reinitialisation_code", ADMIN]);
 verifier("I6: le code n'apparaît pas dans le journal", JSON.stringify(journal).includes(codeJournal), false);
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 await msg(`select public.admin_reinitialiser_code('${U2}')`);
 await db.exec(`reset role;`);
 verifier("I6: un refus (non-admin) ne journalise rien",
-  (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n, 1);
+  (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n - logsAvant, 1);
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
 await reinit(U2, true);
 await db.exec(`reset role;`);
 verifier("I6: la libération du numéro est journalisée aussi",
-  (await db.query(`select count(*)::int n from public.admin_logs where action = 'liberation_numero'`)).rows[0].n, 1);
+  (await db.query(`select count(*)::int n from public.admin_logs where action = 'liberation_numero' and id in (select id from public.admin_logs order by created_at, id offset ${logsAvant})`)).rows[0].n, 1);
 
 console.log(echecs === 0 ? "\nTOUS LES TESTS PASSENT" : `\n${echecs} TEST(S) EN ÉCHEC`);
 process.exit(echecs === 0 ? 0 : 1);

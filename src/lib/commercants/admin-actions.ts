@@ -2,7 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getCommercant, updateCommercant } from "@/lib/commercants/queries";
+import { updateCommercant } from "@/lib/commercants/queries";
+import { journaliser } from "@/lib/admin/audit";
 import { echapperHtml, rendreEmailHtml } from "@/lib/email/template";
 import { envoyerEmail } from "@/lib/email/resend";
 
@@ -27,21 +28,6 @@ async function verifierAdmin(): Promise<{ error: string | null; adminId: string 
   return { error: null, adminId: user.id };
 }
 
-// Enregistre une ligne dans le journal d'activité admin (Phase 8,
-// Section 4). Appelé après chaque action sensible réussie sur une fiche
-// commerçant.
-async function enregistrerLog(
-  adminId: string,
-  action: string,
-  commercantId: string | null,
-  detail: string,
-) {
-  const supabase = await createClient();
-  await supabase
-    .from("admin_logs")
-    .insert({ admin_id: adminId, action, commercant_id: commercantId, detail });
-}
-
 // Active ou désactive un compte commerçant, journalisé dans admin_logs.
 export async function toggleCommercantActif(commercantId: string, actif: boolean) {
   const { error: erreurAuth, adminId } = await verifierAdmin();
@@ -64,13 +50,13 @@ export async function toggleCommercantActif(commercantId: string, actif: boolean
     };
   }
 
-  const commercant = await getCommercant(commercantId);
-  await enregistrerLog(
-    adminId,
-    actif ? "activation" : "desactivation",
-    commercantId,
-    `${actif ? "Compte réactivé" : "Compte désactivé"} — ${commercant?.nom_commerce ?? commercantId}`,
-  );
+  await journaliser({
+    action: actif ? "activation" : "desactivation",
+    cibleType: "boutique",
+    cibleId: commercantId,
+    resultat: "succes",
+    detail: actif ? "Compte réactivé" : "Compte désactivé",
+  });
 
   return { error: null };
 }

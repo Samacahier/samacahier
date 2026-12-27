@@ -2,7 +2,6 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getCommercant } from "@/lib/commercants/queries";
 
 // Suppression de compte par le commerçant lui-même (Paramètres > zone de
 // danger). Cascade native vérifiée en base : auth.users -> profiles ->
@@ -17,18 +16,20 @@ export async function deleteMyAccount() {
 
   if (!user) return { error: "Non authentifié." };
 
-  const commercant = await getCommercant(user.id);
   const admin = createAdminClient();
 
-  // Écrit via le client service_role : la policy RLS d'admin_logs
-  // n'autorise que is_admin(), or c'est un commerçant qui se supprime
-  // lui-même. admin_id = son propre id (nullable + ON DELETE SET NULL,
-  // la ligne survit à la suppression du compte qu'elle référence).
+  // Écrit via le client service_role : journaliser_admin est réservée à
+  // l'équipe admin, or c'est un commerçant qui se supprime lui-même. Le
+  // journal étant inaltérable, seul ce chemin propriétaire peut y insérer.
+  // admin_id = son propre id (ON DELETE SET NULL : la ligne survit).
   await admin.from("admin_logs").insert({
     admin_id: user.id,
     action: "suppression_compte",
     commercant_id: user.id,
-    detail: `Suppression de compte par le commerçant lui-même — ${commercant?.nom_commerce ?? user.id}`,
+    cible_type: "boutique",
+    cible_id: user.id,
+    resultat: "succes",
+    detail: "Suppression de compte par le commerçant lui-même",
   });
 
   const { error } = await admin.auth.admin.deleteUser(user.id);
