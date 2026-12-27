@@ -138,4 +138,114 @@ verifier("cascade profil : autres colonnes intactes", JSON.stringify(resteApres)
 await db.exec(`delete from public.commercants where id = '${COMMERCANT}'`);
 verifier("cascade commerçant : commercant_id null", (await db.query(`select commercant_id c from public.admin_logs where id = $1`, [logId])).rows[0].c, null);
 
+// --- Accès motivé et limité aux données privées des boutiques ---
+const BOUT_A = U(11), BOUT_B = U(12), SUPPORT2 = U(13);
+await db.exec(`
+  insert into auth.users (id, email) values ('${BOUT_A}', 'a@test'), ('${BOUT_B}', 'b@test'), ('${SUPPORT2}', 's2@test');
+  insert into public.commercants (id, nom_commerce) values ('${BOUT_A}', 'A'), ('${BOUT_B}', 'B') on conflict (id) do nothing;
+  insert into public.ventes (commercant_id, description, prix_unitaire, montant_total)
+    values ('${BOUT_A}', 'va', 100, 100), ('${BOUT_B}', 'vb', 200, 200);
+  insert into public.clients (commercant_id, nom) values ('${BOUT_A}', 'ca'), ('${BOUT_B}', 'cb');
+`);
+await comme(db, ANCIEN, `select public.definir_role_equipe('${ANALYSTE}', 'analyste', true)`);
+await comme(db, ANCIEN, `select public.definir_role_equipe('${SUPPORT2}', 'support', true)`);
+
+const nb = async (uid, table, boutique) =>
+  (await comme(db, uid, `select count(*)::int n from public.${table}${boutique ? ` where commercant_id = '${boutique}'` : ""}`))[0].n;
+const ouvrir = (uid, boutique, motif) =>
+  comme(db, uid, `select public.ouvrir_acces_boutique($1, $2) e`, [boutique, motif]);
+const valide = async (uid, boutique) => (await comme(db, uid, `select public.acces_valide($1) v`, [boutique]))[0].v;
+
+for (const [nom, uid] of [["support", SUPPORT], ["super admin", ANCIEN]]) {
+  verifier(`sans autorisation, 0 ligne : ${nom} / ventes`, await nb(uid, "ventes"), 0);
+  verifier(`sans autorisation, 0 ligne : ${nom} / clients`, await nb(uid, "clients"), 0);
+}
+
+const [{ e: expire }] = await ouvrir(SUPPORT, BOUT_A, "Réclamation client");
+const minutes = (new Date(expire) - Date.now()) / 60000;
+verifier("ouverture : expire dans 30 min", minutes > 29 && minutes <= 30, true);
+verifier("autorisation A : ventes de A visibles", await nb(SUPPORT, "ventes", BOUT_A), 1);
+verifier("autorisation A : clients de A visibles", await nb(SUPPORT, "clients", BOUT_A), 1);
+verifier("autorisation A ne donne pas B (ventes)", await nb(SUPPORT, "ventes", BOUT_B), 0);
+verifier("autorisation A ne donne pas B (clients)", await nb(SUPPORT, "clients", BOUT_B), 0);
+verifier("autorisation propre au membre : super admin ne voit pas A", await nb(ANCIEN, "ventes", BOUT_A), 0);
+verifier("acces_valide A / B", [await valide(SUPPORT, BOUT_A), await valide(SUPPORT, BOUT_B)], [true, false]);
+
+const journal = (await db.query(
+  `select action, cible_type, cible_id, motif, resultat, role_au_moment from public.admin_logs where action = 'ouvrir_acces_boutique' and admin_id = $1`,
+  [SUPPORT],
+)).rows;
+verifier("ouverture journalisée", journal, [{ action: "ouvrir_acces_boutique", cible_type: "boutique", cible_id: BOUT_A, motif: "Réclamation client", resultat: "succes", role_au_moment: "support" }]);
+
+await db.exec(`update public.acces_donnees_boutique set expire_le = now() - interval '1 second' where admin_id = '${SUPPORT}'`);
+verifier("expiration : A redevient invisible", await nb(SUPPORT, "ventes", BOUT_A), 0);
+verifier("expiration : acces_valide faux", await valide(SUPPORT, BOUT_A), false);
+
+await ouvrir(SUPPORT, BOUT_A, "Réclamation client");
+await ouvrir(SUPPORT, BOUT_B, "Vérification stock");
+verifier("une boutique à la fois : B visible", await nb(SUPPORT, "ventes", BOUT_B), 1);
+verifier("une boutique à la fois : A fermée", await nb(SUPPORT, "ventes", BOUT_A), 0);
+verifier("une seule autorisation en cours", (await db.query(`select count(*)::int n from public.acces_donnees_boutique where admin_id = '${SUPPORT}' and expire_le > now()`)).rows[0].n, 1);
+
+verifier("motif trop court refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${BOUT_A}', 'ok')`), "22023");
+verifier("motif d'espaces refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${BOUT_A}', '        ')`), "22023");
+verifier("motif null refusé", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${BOUT_A}', null)`), "22023");
+verifier("analyste refusé", await tenter(ANALYSTE, `select public.ouvrir_acces_boutique('${BOUT_A}', 'Réclamation client')`), "42501");
+verifier("commerçant refusé", await tenter(BOUT_B, `select public.ouvrir_acces_boutique('${BOUT_A}', 'Réclamation client')`), "42501");
+verifier("anonyme refusé", await tenter(null, `select public.ouvrir_acces_boutique('${BOUT_A}', 'Réclamation client')`), "42501");
+verifier("boutique inconnue refusée", await tenter(SUPPORT, `select public.ouvrir_acces_boutique('${U(99)}', 'Réclamation client')`), "P0002");
+verifier("refus : B toujours ouverte, rien d'autre créé", (await db.query(`select commercant_id c from public.acces_donnees_boutique where admin_id = '${SUPPORT}' and expire_le > now()`)).rows.map((r) => r.c), [BOUT_B]);
+
+// Rôle anon (clé publique sans session) : aucun droit d'exécution.
+const enAnon = async (sql) => {
+  await db.exec(`set role anon; select set_config('test.uid', '', false);`);
+  try { await db.query(sql); return "ok"; } catch (e) { return e.code ?? e.message; } finally { await db.exec(`reset role;`); }
+};
+verifier("rôle anon : ouvrir_acces_boutique non exécutable", await enAnon(`select public.ouvrir_acces_boutique('${BOUT_A}', 'Réclamation client')`), "42501");
+verifier("rôle anon : acces_valide non exécutable", await enAnon(`select public.acces_valide('${BOUT_A}')`), "42501");
+
+// Table des autorisations : aucun accès direct
+verifier("table : lecture directe refusée", await tenter(SUPPORT, `select * from public.acces_donnees_boutique`), "42501");
+verifier("table : insert direct refusé", await tenter(SUPPORT, `insert into public.acces_donnees_boutique (admin_id, commercant_id, motif, expire_le) values ('${SUPPORT}', '${BOUT_A}', 'xxxxx', now() + interval '1 day')`), "42501");
+verifier("table : prolongation directe refusée", await tenter(SUPPORT, `update public.acces_donnees_boutique set expire_le = now() + interval '1 day'`), "42501");
+
+// Membre désactivé, puis rétrogradé : l'autorisation en cours ne vaut plus.
+await ouvrir(SUPPORT2, BOUT_A, "Réclamation client");
+verifier("support2 : A visible", await valide(SUPPORT2, BOUT_A), true);
+await comme(db, ANCIEN, `select public.definir_role_equipe('${SUPPORT2}', 'support', false)`);
+verifier("membre désactivé : acces_valide faux", await valide(SUPPORT2, BOUT_A), false);
+verifier("membre désactivé : 0 vente", await nb(SUPPORT2, "ventes", BOUT_A), 0);
+await comme(db, ANCIEN, `select public.definir_role_equipe('${SUPPORT2}', 'analyste', true)`);
+verifier("membre rétrogradé analyste : acces_valide faux", await valide(SUPPORT2, BOUT_A), false);
+
+// Écriture : l'équipe n'écrit plus, même avec une autorisation valide.
+await ouvrir(ANCIEN, BOUT_A, "Correction demandée");
+verifier("super admin autorisé lit A", await nb(ANCIEN, "ventes", BOUT_A), 1);
+const touchees = async (uid, sql) => (await comme(db, uid, sql)).length;
+verifier("admin n'écrit plus : update ventes 0 ligne", await touchees(ANCIEN, `update public.ventes set description = 'pirate' returning id`), 0);
+verifier("admin n'écrit plus : update clients 0 ligne", await touchees(ANCIEN, `update public.clients set nom = 'pirate' returning id`), 0);
+verifier("admin n'écrit plus : delete ventes 0 ligne", await touchees(ANCIEN, `delete from public.ventes returning id`), 0);
+verifier("admin n'écrit plus : insert ventes refusé", await tenter(ANCIEN, `insert into public.ventes (commercant_id, description, prix_unitaire, montant_total) values ('${BOUT_A}', 'x', 1, 1)`), "42501");
+verifier("ventes intactes", (await db.query(`select count(*)::int n from public.ventes where description = 'pirate'`)).rows[0].n, 0);
+
+verifier("propriétaire lit ses ventes", await nb(BOUT_A, "ventes"), 1);
+verifier("propriétaire ne lit pas B", await nb(BOUT_A, "ventes", BOUT_B), 0);
+verifier("propriétaire écrit ses ventes", await touchees(BOUT_A, `update public.ventes set description = 'va2' returning id`), 1);
+verifier("propriétaire insère une vente", await tenter(BOUT_A, `insert into public.ventes (commercant_id, description, prix_unitaire, montant_total) values ('${BOUT_A}', 'va3', 1, 1)`), "ok");
+verifier("propriétaire supprime une vente", await touchees(BOUT_A, `delete from public.ventes where description = 'va3' returning id`), 1);
+
+// Identité des boutiques : réservée à boutiques.voir
+// handle_new_user crée aussi une fiche commerçant au membre : on exclut la sienne.
+verifier("analyste ne lit pas commercants", (await comme(db, ANALYSTE, `select count(*)::int n from public.commercants where id <> '${ANALYSTE}'`))[0].n, 0);
+verifier("analyste ne lit pas les profils des autres", (await comme(db, ANALYSTE, `select count(*)::int n from public.profiles where id <> '${ANALYSTE}'`))[0].n, 0);
+verifier("support lit commercants", (await comme(db, SUPPORT, `select count(*)::int n from public.commercants where id in ('${BOUT_A}', '${BOUT_B}')`))[0].n, 2);
+verifier("support lit les profils", (await comme(db, SUPPORT, `select count(*)::int n from public.profiles where id in ('${BOUT_A}', '${BOUT_B}')`))[0].n, 2);
+verifier("commerçant ne lit que sa fiche", (await comme(db, BOUT_A, `select id from public.commercants`)).map((r) => r.id), [BOUT_A]);
+verifier("support suspend une boutique", await touchees(SUPPORT, `update public.commercants set actif = false where id = '${BOUT_B}' returning id`), 1);
+verifier("analyste ne suspend pas", await touchees(ANALYSTE, `update public.commercants set actif = true where id = '${BOUT_B}' returning id`), 0);
+verifier("commerçant ne se réactive pas", await tenter(BOUT_B, `update public.commercants set actif = true where id = '${BOUT_B}'`), "42501");
+verifier("analyste ne supprime pas de boutique", await touchees(ANALYSTE, `delete from public.commercants where id = '${BOUT_B}' returning id`), 0);
+verifier("support ne modifie pas le profil d'un commerçant", await touchees(SUPPORT, `update public.profiles set nom = 'x' where id = '${BOUT_A}' returning id`), 0);
+verifier("analyste ne se donne pas le rôle admin", await tenter(ANALYSTE, `update public.profiles set role = 'admin' where id = '${ANALYSTE}'`), "42501");
+
 terminer();
