@@ -232,8 +232,9 @@ verifier("commerçant modifie le nom de son commerce", await tenter(`update publ
 
 // L'admin garde la main sur les deux.
 await db.exec(`select set_config('test.uid', '${ADMIN}', false);`);
-verifier("admin désactive un commerçant", await tenter(`update public.commercants set actif = false where id = '${C1}'`), "autorisé");
-verifier("admin réactive un commerçant", await tenter(`update public.commercants set actif = true where id = '${C1}'`), "autorisé");
+// Depuis 20261226140000 : par admin_definir_actif (update direct sans effet).
+verifier("admin désactive un commerçant", await tenter(`select public.admin_definir_actif('${C1}', false, 'Contrôle du test')`), "autorisé");
+verifier("admin réactive un commerçant", await tenter(`select public.admin_definir_actif('${C1}', true, 'Contrôle du test')`), "autorisé");
 await db.exec(`reset role;`);
 
 // --- Failles moyennes (audit 2026-11-08, migration 20261209194940) ------
