@@ -4,7 +4,7 @@ Runbook pour le porteur. **Rien de ce document n'a été exécuté** : toutes le
 tous les blocs SQL sont des exemples à relire et à adapter. L'agent n'applique jamais ces
 migrations ; c'est le porteur qui les exécute, sur le projet réel, après relecture.
 
-Branche : `evolution/admin-plateforme` (issue de `fusion/v1-stab`). 8 migrations nouvelles,
+Branche : `evolution/admin-plateforme` (issue de `fusion/v1-stab`). 9 migrations nouvelles,
 dans `supabase/migrations/`.
 
 ## 1. Pré-requis et ordre
@@ -22,7 +22,7 @@ dans `supabase/migrations/`.
       seul. La migration 8 **échoue** (et rien n'est appliqué) s'il reste dans `public` une
       policy fondée sur `is_admin()` : une autre table de production absente de la branche
       serait alors à traiter avant de relancer.
-- [ ] S'assurer qu'aucune des 8 migrations n'est déjà présente dans l'historique de production.
+- [ ] S'assurer qu'aucune des 9 migrations n'est déjà présente dans l'historique de production.
 - [ ] **Sauvegarde** : créer un point de restauration Supabase (Database > Backups) et faire
       un dump complet. Noter l'heure exacte.
 - [ ] **Fenêtre** : heure creuse (commerçants peu actifs, le soir). Prévoir 1 à 2 heures.
@@ -41,6 +41,7 @@ Ordre d'application (ne pas en sauter, ne pas les permuter) :
 6. `20261226141000_admin_definir_actif_exclut_equipe`
 7. `20261226150000_admin_kpis_v2`
 8. `20261226160000_correctifs_revue_finale`
+9. `20261226170000_journal_sans_nom_boutique`
 
 Le déploiement du site (code) se fait **après** les migrations et la désignation des membres,
 tant que le mode maintenance est actif.
@@ -57,6 +58,7 @@ tant que le mode maintenance est actif.
 | 6 | exclut l'équipe | `admin_definir_actif` refuse sa propre fiche et celle de tout membre de l'équipe ; ces fiches disparaissent des listes de boutiques. | Faible. |
 | 7 | KPIs v2 | `admin_kpis` ajoute `actives_14j`, `jamais_vendu`, `suspendus`, `nouveaux_30j`, `retention` (sans retirer de clé) ; nouvelle `admin_dernieres_inscriptions`. Exclut les comptes équipe des compteurs. | Faible. Les chiffres de la Vue d'ensemble baissent légèrement (équipe exclue). |
 | 8 | correctifs revue finale | Convertit `mouvements_stock` si elle existe (voir section 1) et vérifie qu'aucune policy ne repose plus sur `is_admin()`. `admin_reinitialiser_code` : motif obligatoire, refus sur son propre compte et sur tout compte de l'équipe ; `admin_fiche_boutique` et `ouvrir_acces_boutique` ignorent les comptes de l'équipe. `journaliser_admin` : résultat contrôlé, textes bornés à 500 caractères, refus sur une boutique inconnue conservé. `definir_role_equipe` journalise elle-même. Nouvelle `admin_definir_maintenance` ; **plus aucune écriture directe** dans `parametres_plateforme`. Motif : 5 caractères hors espaces, 500 au plus, partout. | Échec volontaire si une policy `is_admin()` subsiste. La maintenance ne s'active plus que par l'admin (ou par le propriétaire dans l'éditeur SQL). |
+| 9 | journal sans nom de boutique | `admin_reinitialiser_code` n'écrit plus le nom de la boutique dans le détail du journal (réinitialisation et libération du numéro) ; le nom se résout à l'affichage. | Les lignes déjà écrites sont inaltérables et gardent leur ancien détail. |
 
 Comportements à annoncer à l'équipe avant l'ouverture :
 
@@ -127,7 +129,7 @@ pour les suspensions.
 
 Base et migrations
 
-- [ ] `supabase migration list` : les 8 migrations sont appliquées, aucune erreur.
+- [ ] `supabase migration list` : les 9 migrations sont appliquées, aucune erreur.
 - [ ] Aucune policy ne repose plus sur `is_admin()` : cette requête doit renvoyer **0 ligne**.
 
       ```sql

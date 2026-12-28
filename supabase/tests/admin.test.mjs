@@ -811,4 +811,14 @@ verifier("dernières inscriptions : commerçant refusé", await tenterK(S(1), `s
 verifier("dernières inscriptions : uid vide refusé", await tenterK(null, `select * from public.admin_dernieres_inscriptions(5)`), "42501");
 verifier("dernières inscriptions : rôle anon refusé", await anonK(`select * from public.admin_dernieres_inscriptions(5)`), "42501");
 
+// Le détail du journal ne contient jamais le nom de la boutique (le nom se résout à l'affichage).
+{
+  const nom = (await db.query(`select nom_commerce from public.commercants where id = $1`, [M(30)])).rows[0].nom_commerce;
+  const lignes = (await db.query(
+    `select action, detail from public.admin_logs where cible_id = $1 and action in ('reinitialisation_code', 'liberation_numero') order by action`,
+    [M(30)])).rows;
+  verifier("journal : réinitialisation et libération présentes", lignes.map((l) => l.action), ["liberation_numero", "reinitialisation_code"]);
+  verifier("journal : aucun détail ne contient le nom de la boutique", lignes.filter((l) => (l.detail ?? "").includes(nom)).length, 0);
+}
+
 terminer();
