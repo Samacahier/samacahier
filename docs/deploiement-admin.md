@@ -143,6 +143,7 @@ Menu attendu par rôle (capture jointe pour chacun)
       Utilisateurs, Équipe et rôles, Journal d'audit, Mon compte.
 - [ ] **Support** : comme ci-dessus **sans** Équipe et rôles ; Journal limité à ses propres actions.
 - [ ] **Analyste** : Vue d'ensemble, Suivi d'activité, Rapports plateforme, Mon compte. Rien d'autre.
+- [ ] **Barre de recherche** (en haut de chaque page) : visible pour Support et Super Admin, **absente pour l'Analyste**. Taper 2 lettres d'un nom ou un téléphone liste des boutiques (jamais de compte d'équipe, aucun montant) ; coller l'identifiant d'une boutique ouvre sa fiche.
 - [ ] Connexion par `/admin` réussie pour un Support et pour un Analyste (pas seulement un super admin).
 
 Support
