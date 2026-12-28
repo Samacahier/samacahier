@@ -44,6 +44,5 @@ supabase/.temp
 *.tsbuildinfo
 next-env.d.ts
 
-# docs et maquettes de référence (jamais dans le repo en ligne)
-*.md
+# maquettes de référence (jamais dans le repo en ligne)
 *.html
