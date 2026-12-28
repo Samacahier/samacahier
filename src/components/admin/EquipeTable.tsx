@@ -23,6 +23,14 @@ export default function EquipeTable({
   const [erreur, setErreur] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [roleAjout, setRoleAjout] = useState<RoleEquipe>("support");
+  // Un changement de rôle ou d'état donne ou retire des droits : il n'est appliqué
+  // qu'après confirmation, jamais au simple choix dans la liste.
+  const [aConfirmer, setAConfirmer] = useState<{
+    userId: string;
+    role: RoleEquipe;
+    actif: boolean;
+    phrase: string;
+  } | null>(null);
 
   async function appliquer(cle: string, action: () => Promise<{ error: string | null }>) {
     setOccupe(cle);
@@ -35,6 +43,13 @@ export default function EquipeTable({
     }
     router.refresh();
     return true;
+  }
+
+  async function confirmer() {
+    if (!aConfirmer) return;
+    const { userId, role, actif } = aConfirmer;
+    setAConfirmer(null);
+    await appliquer(userId, () => definirRoleEquipe(userId, role, actif));
   }
 
   async function ajouter(e: React.FormEvent) {
@@ -57,7 +72,7 @@ export default function EquipeTable({
           return (
             <div
               key={m.userId}
-              className="flex flex-col gap-3 rounded-2xl bg-card p-4 lg:flex-row lg:items-center lg:justify-between"
+              className="flex flex-col gap-3 rounded-2xl bg-card p-4 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between"
             >
               <div>
                 <p className="font-medium text-ink">
@@ -70,11 +85,22 @@ export default function EquipeTable({
                 <select
                   aria-label={`Rôle de ${m.nom}`}
                   className={champ}
-                  value={m.role}
-                  disabled={occupe !== null}
-                  onChange={(e) =>
-                    appliquer(m.userId, () => definirRoleEquipe(m.userId, e.target.value as RoleEquipe, m.actif))
-                  }
+                  value={aConfirmer?.userId === m.userId ? aConfirmer.role : m.role}
+                  disabled={occupe !== null || aConfirmer !== null}
+                  onChange={(e) => {
+                    const role = e.target.value as RoleEquipe;
+                    setErreur(null);
+                    setAConfirmer(
+                      role === m.role
+                        ? null
+                        : {
+                            userId: m.userId,
+                            role,
+                            actif: m.actif,
+                            phrase: `Passer ${m.nom} en ${LIBELLES_ROLE[role]} ?`,
+                          },
+                    );
+                  }}
                 >
                   {ROLES_EQUIPE.map((r) => (
                     <option key={r} value={r}>
@@ -85,15 +111,40 @@ export default function EquipeTable({
                 <button
                   type="button"
                   className="rounded-xl border border-line px-4 py-2 text-sm font-medium text-ink disabled:opacity-50"
-                  disabled={occupe !== null || moi}
+                  disabled={occupe !== null || aConfirmer !== null || moi}
                   title={moi ? "Vous ne pouvez pas vous désactiver vous-même" : undefined}
-                  onClick={() =>
-                    appliquer(m.userId, () => definirRoleEquipe(m.userId, m.role, !m.actif))
-                  }
+                  onClick={() => {
+                    setErreur(null);
+                    setAConfirmer({
+                      userId: m.userId,
+                      role: m.role,
+                      actif: !m.actif,
+                      phrase: m.actif ? `Désactiver ${m.nom} ?` : `Réactiver ${m.nom} ?`,
+                    });
+                  }}
                 >
                   {m.actif ? "Désactiver" : "Réactiver"}
                 </button>
               </div>
+              {aConfirmer?.userId === m.userId && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirmation"
+                  className="flex flex-wrap items-center gap-2 rounded-xl bg-page p-3 lg:basis-full"
+                >
+                  <p className="text-sm font-medium text-ink">{aConfirmer.phrase}</p>
+                  <button type="button" className={bouton} onClick={confirmer}>
+                    Confirmer
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-xl border border-line px-4 py-2 text-sm font-medium text-ink"
+                    onClick={() => setAConfirmer(null)}
+                  >
+                    Annuler
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

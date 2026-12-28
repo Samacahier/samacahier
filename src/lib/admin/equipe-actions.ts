@@ -46,16 +46,22 @@ export async function definirRoleEquipe(userId: string, role: RoleEquipe, actif:
 // renvoyée au navigateur ; l'API Auth n'offre pas de recherche par e-mail,
 // on parcourt donc les pages côté serveur.
 async function trouverIdParEmail(email: string): Promise<string | null | "erreur"> {
-  const admin = createAdminClient();
   const cherche = email.trim().toLowerCase();
-  for (let page = 1; page <= 50; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
-    if (error) return "erreur";
-    const trouve = data.users.find((u) => u.email?.toLowerCase() === cherche);
-    if (trouve) return trouve.id;
-    if (data.users.length < 1000) return null;
+  try {
+    // createAdminClient lève une exception si la clé serveur est absente : c'est
+    // une panne de configuration, pas un plantage de la page.
+    const admin = createAdminClient();
+    for (let page = 1; page <= 50; page++) {
+      const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+      if (error) return "erreur";
+      const trouve = data.users.find((u) => u.email?.toLowerCase() === cherche);
+      if (trouve) return trouve.id;
+      if (data.users.length < 1000) return null;
+    }
+    return null;
+  } catch {
+    return "erreur";
   }
-  return null;
 }
 
 // Ajoute à l'équipe un compte existant (pas de création de compte ici).
