@@ -35,7 +35,7 @@ export default function RegisterCommerceStep({
         Logo du commerce (facultatif)
         <input
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
           onChange={(event) => onLogoChange(event.target.files?.[0] ?? null)}
           className={CHAMP}
         />

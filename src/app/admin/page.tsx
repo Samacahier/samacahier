@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { estMembreEquipe } from "@/lib/admin/equipe";
+import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -11,17 +13,26 @@ export default function AdminLoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [jetonCaptcha, setJetonCaptcha] = useState<string | null>(null);
+  const [cleCaptcha, setCleCaptcha] = useState(0);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    if (captchaActif && !jetonCaptcha) {
+      setError(MESSAGE_CAPTCHA_MANQUANT);
+      return;
+    }
     setLoading(true);
 
     const supabase = createClient();
     const { data, error: signInError } = await supabase.auth.signInWithPassword({
       email,
       password,
+      options: { captchaToken: jetonCaptcha ?? undefined },
     });
+    setJetonCaptcha(null);
+    setCleCaptcha((n) => n + 1);
 
     if (signInError || !data.user) {
       setError(signInError?.message ?? "Connexion impossible.");
@@ -29,13 +40,9 @@ export default function AdminLoginPage() {
       return;
     }
 
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", data.user.id)
-      .single();
+    const { data: role, error: erreurRole } = await supabase.rpc("role_equipe");
 
-    if (profile?.role !== "admin") {
+    if (!estMembreEquipe(role, erreurRole)) {
       await supabase.auth.signOut();
       setError("Ce compte n'est pas un compte administrateur.");
       setLoading(false);
@@ -102,6 +109,10 @@ export default function AdminLoginPage() {
               className="rounded-[10px] border border-card/16 bg-black/[0.28] px-[13px] py-3 text-[14.5px] font-normal text-card placeholder:text-card/30 focus:border-accent focus:outline-none"
             />
           </label>
+
+          <div className="mt-4">
+            <Turnstile key={cleCaptcha} onJeton={setJetonCaptcha} />
+          </div>
 
           {error && <p className="text-[13px] text-red-300">{error}</p>}
 

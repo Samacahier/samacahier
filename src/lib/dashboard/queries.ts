@@ -37,7 +37,12 @@ function bornesMoisEnCours() {
 // CA, encaissements et dépenses sont bornés au mois en cours. Le solde des
 // poches, les créances en cours et les alertes de stock sont des états
 // courants, non bornés dans le temps.
-export async function getDashboardStats(commercantId: string): Promise<DashboardStats> {
+// `soldesInitiaux` : fournis par l'admin (admin_soldes_initiaux, autorisation
+// motivée requise), qui ne lit plus la table commercants d'une autre boutique.
+export async function getDashboardStats(
+  commercantId: string,
+  soldesInitiaux?: { caisse: number; poche: number },
+): Promise<DashboardStats> {
   const supabase = await createClient();
   const { debut, fin } = bornesMoisEnCours();
 
@@ -87,11 +92,18 @@ export async function getDashboardStats(commercantId: string): Promise<Dashboard
         .order("id")
         .range(d, f),
     ),
-    supabase
-      .from("commercants")
-      .select("solde_initial_caisse, solde_initial_poche")
-      .eq("id", commercantId)
-      .single(),
+    soldesInitiaux
+      ? Promise.resolve({
+          data: {
+            solde_initial_caisse: soldesInitiaux.caisse,
+            solde_initial_poche: soldesInitiaux.poche,
+          },
+        })
+      : supabase
+          .from("commercants")
+          .select("solde_initial_caisse, solde_initial_poche")
+          .eq("id", commercantId)
+          .single(),
   ]);
 
   const chiffreAffaires = (ventes.data ?? []).reduce(

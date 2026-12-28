@@ -1,8 +1,6 @@
-import {
-  listCommercantsOverviewPage,
-  type CommercantsFiltre,
-  type CommercantsTri,
-} from "@/lib/dashboard/admin-queries";
+import { listBoutiquesPage } from "@/lib/dashboard/admin-queries";
+import { lireStatut, type StatutBoutique } from "@/lib/admin/boutiques";
+import { aPermission } from "@/lib/admin/permissions";
 import CommercantsTable from "@/components/admin/CommercantsTable";
 import Pagination from "@/components/admin/Pagination";
 import AutoRefresh from "@/components/admin/AutoRefresh";
@@ -12,15 +10,13 @@ const PAR_PAGE = 24;
 type SearchParams = {
   page?: string;
   q?: string;
-  filtre?: string;
-  tri?: string;
+  statut?: string;
 };
 
-function makeHref(params: SearchParams, page: number): string {
+function makeHref(q: string | undefined, statut: StatutBoutique, page: number): string {
   const query = new URLSearchParams();
-  if (params.q) query.set("q", params.q);
-  if (params.filtre && params.filtre !== "tous") query.set("filtre", params.filtre);
-  if (params.tri && params.tri !== "recent") query.set("tri", params.tri);
+  if (q) query.set("q", q);
+  if (statut !== "tous") query.set("statut", statut);
   if (page > 1) query.set("page", String(page));
 
   const qs = query.toString();
@@ -32,26 +28,39 @@ export default async function AdminDashboardPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  if (!(await aPermission("boutiques.voir"))) {
+    return (
+      <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-8 lg:px-14 lg:py-12">
+        <h1 className="text-2xl font-semibold text-ink">Boutiques</h1>
+        <p className="text-sm text-ink-muted">Cette page est réservée au support et aux super admins.</p>
+      </main>
+    );
+  }
+
   const params = await searchParams;
   const page = Math.max(1, Number(params.page) || 1);
-  const filtre = (params.filtre as CommercantsFiltre) ?? "tous";
-  const tri = (params.tri as CommercantsTri) ?? "recent";
+  const statut = lireStatut(params.statut);
 
-  const { overviews, total } = await listCommercantsOverviewPage({
+  const { boutiques, total } = await listBoutiquesPage({
     page,
     pageSize: PAR_PAGE,
     recherche: params.q,
-    filtre,
-    tri,
+    statut,
   });
   const totalPages = Math.max(1, Math.ceil(total / PAR_PAGE));
 
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8 lg:max-w-[1440px] lg:px-14 lg:py-12">
       <AutoRefresh />
-      <h1 className="text-2xl font-semibold text-ink">Commerçants</h1>
-      <CommercantsTable overviews={overviews} recherche={params.q ?? ""} filtre={filtre} tri={tri} />
-      <Pagination page={page} totalPages={totalPages} makeHref={(p) => makeHref(params, p)} />
+      <div className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold text-ink">Boutiques</h1>
+        <p className="text-sm text-ink-muted">
+          {total.toLocaleString("fr-FR")} boutique{total > 1 ? "s" : ""}, de la plus récemment
+          active à la moins active.
+        </p>
+      </div>
+      <CommercantsTable boutiques={boutiques} recherche={params.q ?? ""} statut={statut} />
+      <Pagination page={page} totalPages={totalPages} makeHref={(p) => makeHref(params.q, statut, p)} />
     </main>
   );
 }

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { exigerPermission } from "@/lib/admin/permissions";
 import { messageErreur } from "@/lib/utils/erreurs";
 
 export type EtatMaintenance = {
@@ -25,45 +26,21 @@ export async function getEtatMaintenance(): Promise<EtatMaintenance> {
   };
 }
 
-// Active / désactive le mode maintenance. La RLS n'autorise l'UPDATE qu'à
-// un admin ; on vérifie quand même le rôle pour renvoyer un message clair,
-// et l'action est journalisée dans admin_logs.
+// Active / désactive le mode maintenance (Super Admin uniquement). La
+// fonction SQL admin_definir_maintenance revérifie la permission et
+// journalise le succès ; la vérification ici donne un message clair et
+// journalise le refus.
 export async function definirMaintenance(active: boolean, message: string | null) {
+  const droit = await exigerPermission("equipe.gerer", { type: "plateforme", id: "maintenance" });
+  if ("error" in droit) return { error: droit.error };
+  if (typeof active !== "boolean") return { error: "Demande invalide." };
+
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "Non authentifié." };
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-  if (profile?.role !== "admin") return { error: "Action réservée à l'administrateur." };
-
-  const messageNettoye = message?.trim() || null;
-
-  const { error } = await supabase
-    .from("parametres_plateforme")
-    .update({
-      maintenance_active: active,
-      maintenance_message: messageNettoye,
-      updated_at: new Date().toISOString(),
-      updated_by: user.id,
-    })
-    .eq("id", 1);
-
-  if (error) return { error: messageErreur(error, "admin") };
-
-  await supabase.from("admin_logs").insert({
-    admin_id: user.id,
-    action: active ? "maintenance_activee" : "maintenance_desactivee",
-    commercant_id: null,
-    detail: active
-      ? `Mode maintenance activé${messageNettoye ? ` — « ${messageNettoye} »` : ""}`
-      : "Mode maintenance désactivé",
+  const { error } = await supabase.rpc("admin_definir_maintenance", {
+    p_actif: active,
+    p_message: typeof message === "string" ? message.trim() || null : null,
   });
+  if (error) return { error: messageErreur(error, "admin") };
 
   revalidatePath("/admin/vue-ensemble");
   return { error: null };

@@ -1,81 +1,44 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
-import type { Commercant } from "@/types/database";
+import type { BoutiqueListeSql } from "@/types/database";
+import { lireStatut, type StatutBoutique } from "@/lib/admin/boutiques";
 
-export type CommercantOverview = {
-  commercant: Commercant;
-  chiffreAffaires: number;
-  soldeCaisse: number;
-  derniereActivite: string | null;
-};
+// Compteurs seulement (ventes, produits), aucun montant : le CA ou le solde
+// d'une boutique ne se lit qu'avec une autorisation motivée.
+export type BoutiqueListe = BoutiqueListeSql;
 
-export type CommercantsFiltre = "tous" | "actifs" | "desactives";
-export type CommercantsTri = "recent" | "ca" | "activite";
-
-export type CommercantsPageParams = {
+export type BoutiquesPageParams = {
   page: number;
   pageSize: number;
   recherche?: string;
-  filtre?: CommercantsFiltre;
-  tri?: CommercantsTri;
+  statut?: StatutBoutique;
 };
 
-export type CommercantsPageResult = {
-  overviews: CommercantOverview[];
+export type BoutiquesPageResult = {
+  boutiques: BoutiqueListe[];
   total: number;
 };
 
-const COLONNE_TRI: Record<CommercantsTri, string> = {
-  recent: "created_at",
-  ca: "chiffre_affaires",
-  activite: "derniere_activite",
-};
-
-// Équivalent paginé de listCommercantsOverview, pour la liste /admin/dashboard
-// ("Commerçants") : filtre, tri et pagination sont appliqués côté base de
-// données via la vue admin_commercants_overview (chiffre_affaires,
-// solde_caisse et derniere_activite y sont déjà calculés par commerçant),
-// donc la requête ne ramène jamais que la page demandée — pas la liste
-// complète découpée ensuite en mémoire.
-export async function listCommercantsOverviewPage(
-  params: CommercantsPageParams,
-): Promise<CommercantsPageResult> {
+// Liste « Boutiques » : recherche (nom ou téléphone), filtre de statut, tri
+// par dernière activité et pagination faits en base par admin_boutiques
+// (permission boutiques.voir, migration 20261226140000), qui ne renvoie que
+// la page demandée (au plus 100 lignes) et le total du filtre.
+export async function listBoutiquesPage(params: BoutiquesPageParams): Promise<BoutiquesPageResult> {
   const supabase = await createClient();
-  const { page, pageSize, recherche, filtre = "tous", tri = "recent" } = params;
+  const { page, pageSize, recherche, statut = "tous" } = params;
 
-  let requete = supabase.from("admin_commercants_overview").select("*", { count: "exact" });
-
-  if (filtre === "actifs") requete = requete.eq("actif", true);
-  if (filtre === "desactives") requete = requete.eq("actif", false);
-
-  const termeRecherche = recherche?.trim().replace(/[,()]/g, "");
-  if (termeRecherche) {
-    requete = requete.or(
-      `nom_commerce.ilike.*${termeRecherche}*,activite.ilike.*${termeRecherche}*`,
-    );
-  }
-
-  const debut = (page - 1) * pageSize;
-  const fin = debut + pageSize - 1;
-
-  const { data, error, count } = await requete
-    .order(COLONNE_TRI[tri], { ascending: false, nullsFirst: false })
-    .range(debut, fin);
+  const { data, error } = await supabase.rpc("admin_boutiques", {
+    p_recherche: recherche?.trim() || null,
+    p_statut: lireStatut(statut),
+    p_limite: pageSize,
+    p_decalage: (Math.max(1, page) - 1) * pageSize,
+  });
 
   if (error) throw new Error(error.message);
 
-  const overviews: CommercantOverview[] = (data ?? []).map((ligne) => {
-    const { chiffre_affaires, solde_caisse, derniere_activite, ...commercant } = ligne;
-    return {
-      commercant,
-      chiffreAffaires: chiffre_affaires ?? 0,
-      soldeCaisse: solde_caisse ?? 0,
-      derniereActivite: derniere_activite,
-    };
-  });
-
-  return { overviews, total: count ?? 0 };
+  const lignes = data ?? [];
+  return { boutiques: lignes, total: Number(lignes[0]?.nb_total ?? 0) };
 }
 
 export type AdminKpis = {
@@ -85,6 +48,12 @@ export type AdminKpis = {
   nouveauxInscrits7j: number;
   inactifs14j: number;
   inscriptionsParJour: { date: string; count: number }[];
+  actives14j: number;
+  jamaisVendu: number;
+  suspendus: number;
+  nouveaux30j: number;
+  // Entre 0 et 1 ; null si aucune boutique n'était active le mois précédent.
+  retention: number | null;
 };
 
 // KPIs de la Vue d'ensemble, agrégés par Postgres (fonction SQL admin_kpis,
@@ -109,16 +78,25 @@ export async function getAdminKpis(): Promise<AdminKpis> {
       date: jour.date,
       count: Number(jour.count),
     })),
+    actives14j: Number(data.actives_14j),
+    jamaisVendu: Number(data.jamais_vendu),
+    suspendus: Number(data.suspendus),
+    nouveaux30j: Number(data.nouveaux_30j),
+    retention: data.retention === null || data.retention === undefined ? null : Number(data.retention),
   };
 }
 
-// Top commerçants par CA du mois : tri + limite faits en base via la vue
-// admin_commercants_overview (au lieu de trier une liste tronquée à 1000).
-export async function listTopCommercants(nombre: number): Promise<CommercantOverview[]> {
-  const { overviews } = await listCommercantsOverviewPage({
-    page: 1,
-    pageSize: nombre,
-    tri: "ca",
-  });
-  return overviews;
+export type DerniereInscription = { id: string; nomCommerce: string; creeLe: string };
+
+// Dernières boutiques inscrites (Vue d'ensemble) : des noms, donc
+// boutiques.voir ; la page ne l'appelle pas pour l'Analyste.
+export async function listDernieresInscriptions(nombre: number): Promise<DerniereInscription[]> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("admin_dernieres_inscriptions", { p_limite: nombre });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((ligne) => ({
+    id: ligne.id,
+    nomCommerce: ligne.nom_commerce,
+    creeLe: ligne.cree_le,
+  }));
 }

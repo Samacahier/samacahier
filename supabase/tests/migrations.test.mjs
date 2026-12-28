@@ -50,6 +50,7 @@ await db.exec(`
 await db.exec(`
   insert into public.profiles (id, role, nom) values ('${ADMIN}', 'admin', 'Admin')
     on conflict (id) do update set role = 'admin';
+  insert into public.equipe_admin (user_id, role) values ('${ADMIN}', 'super_admin') on conflict do nothing;
   delete from public.commercants where id = '${ADMIN}';
 `);
 const nbCommercants = (await db.query(`select count(*)::int n from public.commercants`)).rows[0].n;
@@ -231,23 +232,88 @@ verifier("commerçant modifie le nom de son commerce", await tenter(`update publ
 
 // L'admin garde la main sur les deux.
 await db.exec(`select set_config('test.uid', '${ADMIN}', false);`);
-verifier("admin désactive un commerçant", await tenter(`update public.commercants set actif = false where id = '${C1}'`), "autorisé");
-verifier("admin réactive un commerçant", await tenter(`update public.commercants set actif = true where id = '${C1}'`), "autorisé");
+// Depuis 20261226140000 : par admin_definir_actif (update direct sans effet).
+verifier("admin désactive un commerçant", await tenter(`select public.admin_definir_actif('${C1}', false, 'Contrôle du test')`), "autorisé");
+verifier("admin réactive un commerçant", await tenter(`select public.admin_definir_actif('${C1}', true, 'Contrôle du test')`), "autorisé");
 await db.exec(`reset role;`);
+
+// --- Failles moyennes (audit 2026-11-08, migration 20261209194940) ------
+// a) Lien caisse/créance vers la vente d'un AUTRE commerçant : refusé.
+const venteC2 = (
+  await db.query(`insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C2}', 'vente B', 100, 100) returning id`)
+).rows[0].id;
+const venteC1 = (
+  await db.query(`insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C1}', 'vente A', 50, 50) returning id`)
+).rows[0].id;
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("caisse liée à la vente d'un autre commerçant", await tenter(
+  `insert into public.caisse (commercant_id, type_mouvement, type_poche, montant, vente_id) values ('${C1}', 'entree', 'caisse', 1, '${venteC2}')`), "refusé");
+verifier("créance liée à la vente d'un autre commerçant", await tenter(
+  `insert into public.creances (commercant_id, client_nom, montant, vente_id) values ('${C1}', 'x', 1, '${venteC2}')`), "refusé");
+verifier("caisse liée à sa propre vente", await tenter(
+  `insert into public.caisse (commercant_id, type_mouvement, type_poche, montant, vente_id) values ('${C1}', 'entree', 'caisse', 50, '${venteC1}')`), "autorisé");
+verifier("mouvement manuel sans vente", await tenter(
+  `insert into public.caisse (commercant_id, type_mouvement, type_poche, montant) values ('${C1}', 'entree', 'caisse', 5)`), "autorisé");
+
+// b) Champs de cycle de vie non modifiables par le commerçant.
+verifier("commerçant → admin_notifie", await tenter(`update public.commercants set admin_notifie = not admin_notifie where id = '${C1}'`), "refusé");
+verifier("commerçant → created_at", await tenter(`update public.commercants set created_at = now() where id = '${C1}'`), "refusé");
+
+// c) Notification d'inscription : réservée au service_role, une seule fois,
+//    seulement pour un compte tout juste créé.
+verifier("notification appelée par un commerçant", await tenter(`select * from public.reserver_notification_inscription('${C1}')`), "refusé");
+await db.exec(`reset role;`);
+const NOUVEAU = "30000000-0000-0000-0000-000000000001";
+await db.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1, 'nouveau@test', '{"nom_commerce":"<b>Boutique</b>"}'::jsonb)`, [NOUVEAU]);
+const resa1 = (await db.query(`select * from public.reserver_notification_inscription($1)`, [NOUVEAU])).rows;
+verifier("1re réservation : nom stocké renvoyé", resa1.map((r) => r.nom_commerce), ["<b>Boutique</b>"]);
+const resa2 = (await db.query(`select * from public.reserver_notification_inscription($1)`, [NOUVEAU])).rows;
+verifier("2e réservation refusée (pas de rejeu)", resa2.length, 0);
+const resaAncien = (await db.query(`select * from public.reserver_notification_inscription($1)`, [C1])).rows;
+verifier("compte ancien : pas de notification", resaAncien.length, 0);
+// Nettoyage : ces ventes de test ne doivent pas fausser les totaux vérifiés plus bas.
+await db.query(`delete from public.ventes where id in ($1, $2)`, [venteC1, venteC2]);
+
+// --- Améliorations V1 (migration 20261209195029) ------------------------
+// Montants négatifs refusés pour toute nouvelle saisie.
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("vente à montant négatif", await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C1}', 'x', -1000, 10)`), "refusé");
+verifier("vente de quantité 0", await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire, quantite) values ('${C1}', 'x', 0, 0, 0)`), "refusé");
+verifier("dépense négative", await tenter(
+  `insert into public.depenses (commercant_id, libelle, montant) values ('${C1}', 'x', -5)`), "refusé");
+const venteOk = await tenter(
+  `insert into public.ventes (commercant_id, description, montant_total, prix_unitaire) values ('${C1}', 'vente normale', 0, 0)`);
+verifier("vente normale à 0 FCFA (cadeau) acceptée", venteOk, "autorisé");
+await db.exec(`reset role;`);
+await db.query(`delete from public.ventes where description = 'vente normale'`);
+
+// Stockage : plus de listing anonyme ; chacun ne voit que son dossier.
+await db.query(`insert into storage.objects (bucket_id, name) values ('logos', '${C1}/a.png'), ('logos', '${C2}/b.png')`);
+await db.exec(`grant usage on schema storage to anon, authenticated; grant select on storage.objects to anon, authenticated; grant execute on function storage.foldername(text) to anon, authenticated;`);
+await db.exec(`set role anon; select set_config('test.uid', '', false);`);
+verifier("anonyme : listing des logos", (await db.query(`select count(*)::int n from storage.objects`)).rows[0].n, 0);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : voit seulement son dossier", (await db.query(`select name from storage.objects order by name`)).rows.map((r) => r.name), [`${C1}/a.png`]);
+await db.exec(`reset role;`);
+const bucket = (await db.query(`select file_size_limit, allowed_mime_types from storage.buckets where id = 'logos'`)).rows[0];
+verifier("bucket logos : limite 5 Mo et SVG exclu", [Number(bucket.file_size_limit), bucket.allowed_mime_types.includes("image/svg+xml")], [5242880, false]);
 
 // --- Mode maintenance ---------------------------------------------------
 await db.exec(`set role anon;`);
 const lectureAnon = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows;
 verifier("maintenance lisible par anon", lectureAnon, [{ maintenance_active: false }]);
 
+// Depuis 20261226160000 : plus d'écriture directe, seule voie admin_definir_maintenance.
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
-await db.query(`update public.parametres_plateforme set maintenance_active = true where id = 1`);
+await db.query(`select public.admin_definir_maintenance(true)`).catch(() => {});
 await db.exec(`reset role;`);
 let etat = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows[0];
 verifier("commerçant ne peut pas activer la maintenance", etat.maintenance_active, false);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-await db.query(`update public.parametres_plateforme set maintenance_active = true, maintenance_message = 'MAJ' where id = 1`);
+await db.query(`select public.admin_definir_maintenance(true, 'MAJ')`);
 await db.exec(`reset role;`);
 etat = (await db.query(`select maintenance_active from public.parametres_plateforme`)).rows[0];
 verifier("admin active la maintenance", etat.maintenance_active, true);
@@ -257,11 +323,13 @@ await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}',
 const parMois = (await db.query(`select mois, ca from public.admin_ca_par_mois(6)`)).rows;
 verifier("admin_ca_par_mois : 6 mois", parMois.length, 6);
 verifier("admin_ca_par_mois : CA du mois en cours", Number(parMois[5].ca), 1300000);
+// Montant par boutique : seulement celle ouverte avec un motif (ici la n° 500).
+await db.query(`select public.ouvrir_acces_boutique('10000000-0000-0000-0000-000000000500', 'Contrôle des rapports')`);
 const parCommercant = (
   await db.query(`select count(*)::int n, sum(ca)::int ca, sum(nombre_ventes)::int nb
     from public.admin_ca_par_commercant(date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date)`)
 ).rows[0];
-verifier("admin_ca_par_commercant : tous", parCommercant, { n: 1100, ca: 1300000, nb: 1500 });
+verifier("admin_ca_par_commercant : tous", parCommercant, { n: 1100, ca: 1500, nb: 1500 });
 const unSeul = (
   await db.query(
     `select ca, nombre_ventes from public.admin_ca_par_commercant(date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month')::date, array['10000000-0000-0000-0000-000000000500']::uuid[])`,
@@ -278,6 +346,23 @@ try {
 }
 await db.exec(`reset role;`);
 
+// --- Photos des produits (évolution n°2) ---------------------------------
+const bucketProduits = (await db.query(`select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'produits'`)).rows[0];
+verifier("bucket produits public, 5 Mo, sans SVG", [bucketProduits.public, Number(bucketProduits.file_size_limit), bucketProduits.allowed_mime_types.includes("image/svg+xml")], [true, 5242880, false]);
+await db.exec(`grant insert, update, delete on storage.objects to authenticated;`);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : envoie une photo dans son dossier", await tenter(`insert into storage.objects (bucket_id, name) values ('produits', '${C1}/riz.webp')`), "autorisé");
+verifier("commerçant : ne peut pas écrire chez un autre", await tenter(`insert into storage.objects (bucket_id, name) values ('produits', '${C2}/pirate.webp')`), "refusé");
+await db.exec(`select set_config('test.uid', '${C2}', false);`);
+await db.query(`delete from storage.objects where bucket_id = 'produits' and name = '${C1}/riz.webp'`);
+await db.exec(`reset role;`);
+verifier("photo protégée contre la suppression par un autre", (await db.query(`select count(*)::int n from storage.objects where name = '${C1}/riz.webp'`)).rows[0].n, 1);
+await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
+verifier("commerçant : enregistre la photo sur son produit", await tenter(`update public.stocks set photo_url = 'https://x.supabase.co/storage/v1/object/public/produits/${C1}/riz.webp' where commercant_id = '${C1}'`), "autorisé");
+await db.query(`delete from storage.objects where bucket_id = 'produits' and name = '${C1}/riz.webp'`);
+await db.exec(`reset role;`);
+verifier("commerçant : supprime sa photo", (await db.query(`select count(*)::int n from storage.objects where name = '${C1}/riz.webp'`)).rows[0].n, 0);
+
 // --- Codes d'accès de l'app (connexion par numéro + code à 4 chiffres) ----
 const norm = async (t) => (await db.query(`select public.normaliser_telephone($1) n`, [t])).rows[0].n;
 for (const t of ["77 123 45 67", "+221771234567", "00221771234567", "771234567"]) {
@@ -286,8 +371,8 @@ for (const t of ["77 123 45 67", "+221771234567", "00221771234567", "771234567"]
 verifier("codes_acces: refuse un fixe (33…)", await norm("33 123 45 67"), null);
 verifier("codes_acces: refuse un numéro trop court", await norm("7712345"), null);
 
-const U1 = "30000000-0000-0000-0000-000000000001";
-const U2 = "30000000-0000-0000-0000-000000000002";
+const U1 = "40000000-0000-0000-0000-000000000001";
+const U2 = "40000000-0000-0000-0000-000000000002";
 await db.query(`insert into auth.users (id, email) values ($1, 'u1@test'), ($2, 'u2@test')`, [U1, U2]);
 const msg = async (sql, params = []) => {
   try { await db.query(sql, params); return "ok"; } catch (e) { return e.message; }
@@ -407,7 +492,7 @@ await db.exec(`reset role;`);
 
 // --- Réinitialisation du code par un admin -------------------------------
 const reinit = (u, liberer = false) =>
-  db.query(`select * from public.admin_reinitialiser_code($1, $2)`, [u, liberer]);
+  db.query(`select * from public.admin_reinitialiser_code($1, $2, 'Motif du test')`, [u, liberer]);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 verifier("codes_acces admin: non-admin refusé", await msg(`select public.admin_reinitialiser_code('${U1}')`), "interdit");
@@ -418,7 +503,7 @@ verifier("codes_acces admin: anon refusé",
 await db.exec(`reset role;`);
 
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
-verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}')`), "aucun_code");
+verifier("codes_acces admin: sans ligne → aucun_code", await msg(`select public.admin_reinitialiser_code('${U2}', false, 'Motif du test')`), "aucun_code");
 const codesGeneres = new Set();
 for (let i = 0; i < 40; i++) {
   codesGeneres.add((await reinit(U1)).rows[0].code);
@@ -531,23 +616,24 @@ verifier("I5: choisir son code supprime l'échéance",
   (await db.query(`select doit_changer, expire_le from public.codes_acces where user_id = $1`, [U2])).rows[0], { doit_changer: false, expire_le: null });
 
 // I6 : le journal admin est écrit par la fonction (même transaction), sans code.
-await db.query(`delete from public.admin_logs`);
+// Le journal est inaltérable : on mesure à partir du nombre de lignes déjà présentes.
+const logsAvant = (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n;
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
 const codeJournal = (await reinit(U2)).rows[0].code;
 await db.exec(`reset role;`);
-let journal = (await db.query(`select admin_id, action, detail from public.admin_logs`)).rows;
+let journal = (await db.query(`select admin_id, action, detail from public.admin_logs order by created_at, id offset $1`, [logsAvant])).rows;
 verifier("I6: une ligne de journal pour la réinitialisation", [journal.length, journal[0]?.action, journal[0]?.admin_id], [1, "reinitialisation_code", ADMIN]);
 verifier("I6: le code n'apparaît pas dans le journal", JSON.stringify(journal).includes(codeJournal), false);
 await db.exec(`set role authenticated; select set_config('test.uid', '${C1}', false);`);
 await msg(`select public.admin_reinitialiser_code('${U2}')`);
 await db.exec(`reset role;`);
 verifier("I6: un refus (non-admin) ne journalise rien",
-  (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n, 1);
+  (await db.query(`select count(*)::int n from public.admin_logs`)).rows[0].n - logsAvant, 1);
 await db.exec(`set role authenticated; select set_config('test.uid', '${ADMIN}', false);`);
 await reinit(U2, true);
 await db.exec(`reset role;`);
 verifier("I6: la libération du numéro est journalisée aussi",
-  (await db.query(`select count(*)::int n from public.admin_logs where action = 'liberation_numero'`)).rows[0].n, 1);
+  (await db.query(`select count(*)::int n from public.admin_logs where action = 'liberation_numero' and id in (select id from public.admin_logs order by created_at, id offset ${logsAvant})`)).rows[0].n, 1);
 
 console.log(echecs === 0 ? "\nTOUS LES TESTS PASSENT" : `\n${echecs} TEST(S) EN ÉCHEC`);
 process.exit(echecs === 0 ? 0 : 1);

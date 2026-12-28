@@ -2,19 +2,25 @@
 
 import { useState } from "react";
 import { getComparatifCommercants, type ComparatifCommercant } from "@/lib/rapports/admin-queries";
+import { montantOuTiret } from "@/lib/admin/format";
 
 type ComparatifTableProps = {
   lignes: ComparatifCommercant[];
 };
 
+// Neutralise les formules de tableur (audit 2026-11-08) : un nom de commerce
+// commençant par = + - @ (ou tabulation / retour chariot) serait exécuté comme
+// formule par Excel à l'ouverture de l'export (ex. =HYPERLINK vers un site
+// tiers). On le préfixe d'une apostrophe pour qu'il reste du texte.
 function echapperCsv(valeur: string): string {
-  return `"${valeur.replace(/"/g, '""')}"`;
+  const neutralisee = /^[=+\-@\t\r]/.test(valeur) ? `'${valeur}` : valeur;
+  return `"${neutralisee.replace(/"/g, '""')}"`;
 }
 
 function telechargerCsv(lignes: ComparatifCommercant[]) {
   const entetes = ["Commerce", "CA du mois (FCFA)", "Nombre de ventes"];
   const corps = lignes.map((ligne) =>
-    [echapperCsv(ligne.nomCommerce), ligne.ca, ligne.nombreVentes].join(","),
+    [echapperCsv(ligne.nomCommerce), ligne.ca ?? "—", ligne.nombreVentes].join(","),
   );
   const csv = [entetes.join(","), ...corps].join("\n");
 
@@ -68,7 +74,7 @@ export default function ComparatifTable({ lignes }: ComparatifTableProps) {
                 <p className="mb-2 font-medium text-ink">{ligne.nomCommerce}</p>
                 <div className="flex items-center justify-between text-sm text-ink-muted">
                   <span>CA du mois</span>
-                  <span className="font-medium text-ink">{ligne.ca.toLocaleString("fr-FR")} FCFA</span>
+                  <span className="font-medium text-ink">{montantOuTiret(ligne.ca)}</span>
                 </div>
                 <div className="flex items-center justify-between text-sm text-ink-muted">
                   <span>Ventes</span>
@@ -92,7 +98,7 @@ export default function ComparatifTable({ lignes }: ComparatifTableProps) {
                 {lignes.map((ligne) => (
                   <tr key={ligne.commercantId} className="border-b border-line">
                     <td className="py-2 text-ink">{ligne.nomCommerce}</td>
-                    <td className="py-2 text-ink">{ligne.ca.toLocaleString("fr-FR")} FCFA</td>
+                    <td className="py-2 text-ink">{montantOuTiret(ligne.ca)}</td>
                     <td className="py-2 text-ink">{ligne.nombreVentes}</td>
                   </tr>
                 ))}

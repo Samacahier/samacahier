@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Database } from "@/types/database";
+import { estMembreEquipe } from "@/lib/admin/equipe";
 
 const COMMERCANT_PATHS = [
   "/dashboard",
@@ -63,7 +64,7 @@ export async function proxy(request: NextRequest) {
   }
 
   if (enMaintenance && !exempteMaintenance) {
-    const estAdmin = user ? await estAdministrateur(supabase, user.id) : false;
+    const estAdmin = user ? await estAdministrateur(supabase) : false;
     if (!estAdmin) {
       const reecriture = NextResponse.rewrite(new URL("/maintenance", request.url), {
         status: 503,
@@ -86,25 +87,39 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(new URL("/admin", request.url));
     }
 
-    if (!(await estAdministrateur(supabase, user.id))) {
+    if (!(await estAdministrateur(supabase))) {
       return NextResponse.redirect(new URL("/admin", request.url));
     }
   } else if (isCommercantRoute && !user) {
     return NextResponse.redirect(new URL("/login", request.url));
+  } else if (isCommercantRoute && user && !(await estCommercantActif(supabase, user.id))) {
+    // Compte désactivé par l'admin (audit 2026-11-08) : avant, seul le
+    // formulaire de connexion le vérifiait, dans le navigateur. Une session
+    // déjà ouverte ou obtenue directement auprès de Supabase gardait l'accès.
+    return NextResponse.redirect(new URL("/login?compte=desactive", request.url));
   }
 
   return response;
 }
 
+// Faux uniquement si la fiche existe ET est désactivée (une fiche absente
+// ou illisible ne bloque pas : la RLS protège déjà les données).
+async function estCommercantActif(supabase: ClientProxy, userId: string): Promise<boolean> {
+  const { data } = await supabase
+    .from("commercants")
+    .select("actif")
+    .eq("id", userId)
+    .maybeSingle();
+  return data?.actif !== false;
+}
+
 type ClientProxy = ReturnType<typeof createServerClient<Database>>;
 
-async function estAdministrateur(supabase: ClientProxy, userId: string): Promise<boolean> {
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", userId)
-    .single();
-  return profile?.role === "admin";
+// Tout membre actif de l'équipe (quel que soit son rôle) accède à /admin ;
+// les permissions fines sont vérifiées côté serveur par les actions.
+async function estAdministrateur(supabase: ClientProxy): Promise<boolean> {
+  const { data, error } = await supabase.rpc("role_equipe");
+  return estMembreEquipe(data, error);
 }
 
 // L'état de maintenance est lu à chaque requête : on le garde 15 s en

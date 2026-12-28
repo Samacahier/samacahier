@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { cheminImage, validerImage } from "@/lib/utils/image";
 import { updateCommercant } from "@/lib/commercants/queries";
 import type { Commercant } from "@/types/database";
 
@@ -31,7 +32,7 @@ export default function ProfilForm({ commercant }: ProfilFormProps) {
     if (!logo) return null;
 
     const supabase = createClient();
-    const chemin = `${commercant.id}/${Date.now()}-${logo.name}`;
+    const chemin = cheminImage(commercant.id, logo);
     const { error: uploadError } = await supabase.storage.from("logos").upload(chemin, logo);
     if (uploadError) return null;
 
@@ -41,6 +42,11 @@ export default function ProfilForm({ commercant }: ProfilFormProps) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const probleme = logo ? validerImage(logo) : null;
+    if (probleme) {
+      setInfo(probleme);
+      return;
+    }
     setLoading(true);
     setInfo(null);
 
@@ -68,7 +74,7 @@ export default function ProfilForm({ commercant }: ProfilFormProps) {
         Logo du commerce (facultatif)
         <input
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
           onChange={(event) => setLogo(event.target.files?.[0] ?? null)}
           className={CHAMP}
         />

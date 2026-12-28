@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import MotifForm from "@/components/admin/MotifForm";
 import { libererNumeroApp, reinitialiserCodeApp } from "@/lib/commercants/admin-actions";
 
 type CommercantCodeAppProps = {
@@ -15,49 +16,34 @@ function formaterTelephone(t: string): string {
 export default function CommercantCodeApp({ commercantId }: CommercantCodeAppProps) {
   const [loading, setLoading] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
+  const [saisie, setSaisie] = useState<"reinitialiser" | "liberer" | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [resultat, setResultat] = useState<{ code: string; telephone: string; whatsappUrl: string } | null>(null);
 
-  async function handleReinitialiser() {
-    if (
-      !window.confirm(
-        "Réinitialiser le code de l'app ? L'ancien code ne fonctionnera plus. Un code provisoire valable 24 h sera créé.",
-      )
-    ) {
-      return;
-    }
+  async function handleConfirmer(motif: string) {
+    const action = saisie;
     setLoading(true);
     setErreur(null);
     setInfo(null);
     setResultat(null);
-    const res = await reinitialiserCodeApp(commercantId);
-    setLoading(false);
-    if (res.error || !res.code || !res.telephone || !res.whatsappUrl) {
-      setErreur(res.error ?? "Impossible de réinitialiser le code.");
-      return;
+    if (action === "reinitialiser") {
+      const res = await reinitialiserCodeApp(commercantId, motif);
+      setLoading(false);
+      if (res.error || !res.code || !res.telephone || !res.whatsappUrl) {
+        setErreur(res.error ?? "Impossible de réinitialiser le code.");
+        return;
+      }
+      setResultat({ code: res.code, telephone: res.telephone, whatsappUrl: res.whatsappUrl });
+    } else {
+      const res = await libererNumeroApp(commercantId, motif);
+      setLoading(false);
+      if (res.error) {
+        setErreur(res.error);
+        return;
+      }
+      setInfo("Numéro libéré.");
     }
-    setResultat({ code: res.code, telephone: res.telephone, whatsappUrl: res.whatsappUrl });
-  }
-
-  async function handleLiberer() {
-    if (
-      !window.confirm(
-        "Libérer le numéro ? Le commerçant ne pourra plus se connecter avec ce numéro et ce code, et le numéro pourra être repris par un autre compte.",
-      )
-    ) {
-      return;
-    }
-    setLoading(true);
-    setErreur(null);
-    setInfo(null);
-    setResultat(null);
-    const res = await libererNumeroApp(commercantId);
-    setLoading(false);
-    if (res.error) {
-      setErreur(res.error);
-      return;
-    }
-    setInfo("Numéro libéré.");
+    setSaisie(null);
   }
 
   return (
@@ -94,24 +80,36 @@ export default function CommercantCodeApp({ commercantId }: CommercantCodeAppPro
       {erreur && <p className="text-sm text-status-impaye">{erreur}</p>}
       {info && <p className="text-sm text-status-paye">{info}</p>}
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={handleReinitialiser}
-          disabled={loading}
-          className="rounded-xl bg-accent px-4 py-2 font-medium text-white disabled:opacity-50"
-        >
-          {loading ? "..." : "Réinitialiser le code de l'app"}
-        </button>
-        <button
-          type="button"
-          onClick={handleLiberer}
-          disabled={loading}
-          className="rounded-xl bg-status-impaye-bg px-4 py-2 font-medium text-status-impaye disabled:opacity-50"
-        >
-          Libérer le numéro
-        </button>
-      </div>
+      {saisie ? (
+        <MotifForm
+          question={
+            saisie === "reinitialiser"
+              ? "Réinitialiser le code de l'app ? L'ancien code ne fonctionnera plus. Un code provisoire valable 24 h sera créé."
+              : "Libérer le numéro ? Le commerçant ne pourra plus se connecter avec ce numéro et ce code, et le numéro pourra être repris par un autre compte."
+          }
+          confirmer={saisie === "reinitialiser" ? "Réinitialiser" : "Libérer"}
+          loading={loading}
+          onConfirmer={handleConfirmer}
+          onAnnuler={() => setSaisie(null)}
+        />
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setSaisie("reinitialiser")}
+            className="rounded-xl bg-accent px-4 py-2 font-medium text-white"
+          >
+            Réinitialiser le code de l&apos;app
+          </button>
+          <button
+            type="button"
+            onClick={() => setSaisie("liberer")}
+            className="rounded-xl bg-status-impaye-bg px-4 py-2 font-medium text-status-impaye"
+          >
+            Libérer le numéro
+          </button>
+        </div>
+      )}
     </div>
   );
 }

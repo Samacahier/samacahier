@@ -3,6 +3,9 @@
 import { useState, type FormEvent } from "react";
 import { createStock, updateStock, type StockFormInput } from "@/lib/stocks/queries";
 import NumberField from "@/components/ui/NumberField";
+import PhotoProduitField, { type ChoixPhoto } from "@/components/stocks/PhotoProduitField";
+import { createClient } from "@/lib/supabase/client";
+import { envoyerPhotoProduit, supprimerPhotoProduit } from "@/lib/utils/photo-produit";
 import type { Fournisseur, Stock } from "@/types/database";
 
 type StockFormProps = {
@@ -40,6 +43,7 @@ export default function StockForm({
   const [quantite, setQuantite] = useState(stock?.quantite ?? 0);
   const [seuilAlerte, setSeuilAlerte] = useState(stock?.seuil_alerte ?? 0);
   const [fournisseurId, setFournisseurId] = useState(stock?.fournisseur_id ?? "");
+  const [choixPhoto, setChoixPhoto] = useState<ChoixPhoto>({ type: "inchangee" });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -47,6 +51,31 @@ export default function StockForm({
     event.preventDefault();
     setError(null);
     setLoading(true);
+
+    // 1) Envoi de la nouvelle photo, avant d'enregistrer le produit.
+    const supabase = createClient();
+    const anciennePhoto = stock?.photo_url ?? null;
+    let photoUrl = anciennePhoto;
+    let photoEnvoyee: string | null = null;
+    if (choixPhoto.type === "retiree") photoUrl = null;
+    if (choixPhoto.type === "nouvelle") {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        setLoading(false);
+        setError("Session expirée. Reconnectez-vous.");
+        return;
+      }
+      const envoi = await envoyerPhotoProduit(supabase, user.id, choixPhoto.photo);
+      if (envoi.error) {
+        setLoading(false);
+        setError(envoi.error);
+        return;
+      }
+      photoUrl = envoi.url;
+      photoEnvoyee = photoUrl;
+    }
 
     const input: StockFormInput = {
       nom_article: nomArticle,
@@ -57,6 +86,7 @@ export default function StockForm({
       quantite,
       seuil_alerte: seuilAlerte,
       fournisseur_id: fournisseurId || null,
+      photo_url: photoUrl,
     };
 
     const result = stock
@@ -66,15 +96,27 @@ export default function StockForm({
     setLoading(false);
 
     if (result.error) {
+      // Produit non enregistré : la photo envoyée ne sert à rien, on la retire.
+      if (photoEnvoyee) await supprimerPhotoProduit(supabase, photoEnvoyee);
       setError(result.error);
       return;
     }
+
+    // 2) Photo remplacée ou retirée : l'ancien fichier est supprimé.
+    if (anciennePhoto && anciennePhoto !== photoUrl) await supprimerPhotoProduit(supabase, anciennePhoto);
 
     onSuccess();
   }
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+      <PhotoProduitField
+        photoActuelle={stock?.photo_url ?? null}
+        nom={nomArticle}
+        choix={choixPhoto}
+        onChange={setChoixPhoto}
+      />
+
       <label className="flex flex-col gap-1 text-sm text-ink-muted">
         ID produit
         <input

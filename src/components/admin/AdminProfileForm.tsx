@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { cheminImage, validerImage } from "@/lib/utils/image";
 import { updateProfile } from "@/lib/profiles/queries";
 import type { Profile } from "@/types/database";
 
@@ -31,7 +32,7 @@ export default function AdminProfileForm({ profile, email, derniereConnexion }: 
     if (!avatarFile) return null;
 
     const supabase = createClient();
-    const chemin = `${profile.id}/${Date.now()}-${avatarFile.name}`;
+    const chemin = cheminImage(profile.id, avatarFile);
     const { error } = await supabase.storage.from("avatars").upload(chemin, avatarFile);
     if (error) return null;
 
@@ -41,6 +42,11 @@ export default function AdminProfileForm({ profile, email, derniereConnexion }: 
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const probleme = avatarFile ? validerImage(avatarFile) : null;
+    if (probleme) {
+      setMessage(probleme);
+      return;
+    }
     setLoading(true);
     setMessage(null);
 
@@ -90,7 +96,7 @@ export default function AdminProfileForm({ profile, email, derniereConnexion }: 
             Changer la photo
             <input
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
               className="hidden"
               onChange={(event) => handleAvatarChange(event.target.files?.[0] ?? null)}
             />

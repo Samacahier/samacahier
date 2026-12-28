@@ -2,7 +2,6 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getCommercant } from "@/lib/commercants/queries";
 
 // Suppression de compte par le commerçant lui-même (Paramètres > zone de
 // danger). Cascade native vérifiée en base : auth.users -> profiles ->
@@ -17,21 +16,37 @@ export async function deleteMyAccount() {
 
   if (!user) return { error: "Non authentifié." };
 
-  const commercant = await getCommercant(user.id);
+  // Un membre de l'équipe qui se supprimerait effacerait son nom de ses
+  // lignes du journal (ON DELETE SET NULL) et contournerait la garde du
+  // dernier super admin. La RLS lui laisse lire sa propre ligne ; en cas
+  // d'erreur de lecture, on refuse.
+  const { data: membre, error: erreurEquipe } = await supabase
+    .from("equipe_admin")
+    .select("user_id")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (erreurEquipe) return { error: "Vérification du compte impossible. Réessayez." };
+  if (membre) return { error: "Les comptes de l'équipe se suppriment par SQL." };
+
   const admin = createAdminClient();
-
-  // Écrit via le client service_role : la policy RLS d'admin_logs
-  // n'autorise que is_admin(), or c'est un commerçant qui se supprime
-  // lui-même. admin_id = son propre id (nullable + ON DELETE SET NULL,
-  // la ligne survit à la suppression du compte qu'elle référence).
-  await admin.from("admin_logs").insert({
-    admin_id: user.id,
-    action: "suppression_compte",
-    commercant_id: user.id,
-    detail: `Suppression de compte par le commerçant lui-même — ${commercant?.nom_commerce ?? user.id}`,
-  });
-
   const { error } = await admin.auth.admin.deleteUser(user.id);
+  if (error) return { error: error.message };
 
-  return { error: error?.message ?? null };
+  // Écrit via le client service_role : journaliser_admin est réservée à
+  // l'équipe admin, or c'est un commerçant qui se supprime lui-même. Le
+  // journal étant inaltérable, seul ce chemin propriétaire peut y insérer.
+  // Écrit après la suppression réussie : admin_id et commercant_id ne
+  // peuvent plus pointer vers le compte supprimé, seul cible_id le garde.
+  const { error: erreurJournal } = await admin.from("admin_logs").insert({
+    admin_id: null,
+    action: "suppression_compte",
+    commercant_id: null,
+    cible_type: "boutique",
+    cible_id: user.id,
+    resultat: "succes",
+    detail: "Suppression de compte par le commerçant lui-même",
+  });
+  if (erreurJournal) console.error("[audit] journalisation échouée :", erreurJournal.code);
+
+  return { error: null };
 }

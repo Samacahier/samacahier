@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { notifierAdminNouveauCommercant } from "@/lib/admin/notifications";
 import AuthShell from "@/components/auth/AuthShell";
+import { cheminImage, validerImage } from "@/lib/utils/image";
+import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 import RegisterProgress from "@/components/auth/RegisterProgress";
 import RegisterAccountStep from "@/components/auth/RegisterAccountStep";
 import RegisterCommerceStep from "@/components/auth/RegisterCommerceStep";
@@ -46,6 +48,8 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [jetonCaptcha, setJetonCaptcha] = useState<string | null>(null);
+  const [cleCaptcha, setCleCaptcha] = useState(0);
 
   function handleChange(field: keyof RegisterFormState, value: string) {
     setValues((current) => ({ ...current, [field]: value }));
@@ -63,7 +67,7 @@ export default function RegisterPage() {
   async function uploadLogo(supabase: ReturnType<typeof createClient>, userId: string) {
     if (!logo) return;
 
-    const chemin = `${userId}/${Date.now()}-${logo.name}`;
+    const chemin = cheminImage(userId, logo);
     const { error: uploadError } = await supabase.storage
       .from("logos")
       .upload(chemin, logo);
@@ -80,6 +84,10 @@ export default function RegisterPage() {
   async function handleSubmit() {
     setError(null);
     setInfo(null);
+    if (captchaActif && !jetonCaptcha) {
+      setError(MESSAGE_CAPTCHA_MANQUANT);
+      return;
+    }
     setLoading(true);
 
     const supabase = createClient();
@@ -87,6 +95,7 @@ export default function RegisterPage() {
       email: values.email,
       password: values.password,
       options: {
+        captchaToken: jetonCaptcha ?? undefined,
         // Lu par le trigger handle_new_user() pour créer profiles + commercants
         // avec tous les champs de l'étape 2 (cf. supabase/migrations).
         data: {
@@ -106,6 +115,9 @@ export default function RegisterPage() {
       },
     });
 
+    setJetonCaptcha(null);
+    setCleCaptcha((n) => n + 1);
+
     if (signUpError || !data.user) {
       setError(signUpError?.message ?? "Inscription impossible.");
       setLoading(false);
@@ -114,7 +126,7 @@ export default function RegisterPage() {
 
     // Le trigger handle_new_user() a déjà créé profiles + commercants à ce
     // stade (côté Supabase, avant le retour de signUp) — safe de notifier.
-    await notifierAdminNouveauCommercant(data.user.id, values.nomCommerce, values.activite || null);
+    await notifierAdminNouveauCommercant(data.user.id);
 
     // L'upload du logo nécessite une session active (RLS du bucket "logos") :
     // seulement possible si l'inscription est immédiatement confirmée.
@@ -156,15 +168,22 @@ export default function RegisterPage() {
           onNext={handleNext}
         />
       ) : (
+        <>
+        <Turnstile key={cleCaptcha} onJeton={setJetonCaptcha} />
         <RegisterCommerceStep
           values={values}
           onChange={handleChange}
-          onLogoChange={setLogo}
+          onLogoChange={(fichier) => {
+            const probleme = fichier ? validerImage(fichier) : null;
+            setError(probleme);
+            setLogo(probleme ? null : fichier);
+          }}
           error={error}
           loading={loading}
           onBack={() => setStep(1)}
           onSubmit={handleSubmit}
         />
+        </>
       )}
 
       {info && <p className="mt-4 text-sm text-status-paye">{info}</p>}

@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
+import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
 const CHAMP = "rounded-xl border border-line bg-card px-3 py-2 text-ink";
 
@@ -12,6 +13,8 @@ export default function ChangerMotDePasseForm() {
   const [erreur, setErreur] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [jetonCaptcha, setJetonCaptcha] = useState<string | null>(null);
+  const [cleCaptcha, setCleCaptcha] = useState(0);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -20,6 +23,11 @@ export default function ChangerMotDePasseForm() {
 
     if (nouveauMotDePasse !== confirmation) {
       setErreur("Les mots de passe ne correspondent pas.");
+      return;
+    }
+
+    if (captchaActif && !jetonCaptcha) {
+      setErreur(MESSAGE_CAPTCHA_MANQUANT);
       return;
     }
 
@@ -41,7 +49,10 @@ export default function ChangerMotDePasseForm() {
     const { error: reauthError } = await supabase.auth.signInWithPassword({
       email: user.email,
       password: ancienMotDePasse,
+      options: { captchaToken: jetonCaptcha ?? undefined },
     });
+    setJetonCaptcha(null);
+    setCleCaptcha((n) => n + 1);
 
     if (reauthError) {
       setErreur("Ancien mot de passe incorrect.");
@@ -52,6 +63,12 @@ export default function ChangerMotDePasseForm() {
     const { error: updateError } = await supabase.auth.updateUser({
       password: nouveauMotDePasse,
     });
+
+    if (!updateError) {
+      // Déconnecte les autres appareils : une session volée ne survit pas
+      // au changement de mot de passe (recommandation de l'audit).
+      await supabase.auth.signOut({ scope: "others" });
+    }
 
     setLoading(false);
 
@@ -102,6 +119,9 @@ export default function ChangerMotDePasseForm() {
           className={CHAMP}
         />
       </label>
+
+      <Turnstile key={cleCaptcha} onJeton={setJetonCaptcha} />
+
 
       {erreur && <p className="text-sm text-status-impaye">{erreur}</p>}
       {message && <p className="text-sm text-status-paye">{message}</p>}

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { lireTout } from "@/lib/utils/lire-tout";
 import type { Database, Stock } from "@/types/database";
 import { messageErreur } from "@/lib/utils/erreurs";
+import { supprimerPhotoProduit } from "@/lib/utils/photo-produit";
 
 type StockInsert = Database["public"]["Tables"]["stocks"]["Insert"];
 
@@ -63,9 +64,13 @@ export async function updateStock(id: string, input: Partial<StockFormInput>) {
 
 export async function deleteStock(id: string) {
   const supabase = await createClient();
+  const { data: produit } = await supabase.from("stocks").select("photo_url").eq("id", id).maybeSingle();
   const { error } = await supabase.from("stocks").delete().eq("id", id);
 
   if (error) return { error: messageErreur(error, "stocks") };
+
+  // La photo du produit supprimé ne sert plus.
+  await supprimerPhotoProduit(supabase, produit?.photo_url);
 
   revalidatePath("/stocks");
   return { error: null };

@@ -4,6 +4,7 @@ import { use, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { demanderReinitialisationMotDePasse } from "@/lib/auth/reset-password";
 import AuthShell from "@/components/auth/AuthShell";
+import Turnstile, { captchaActif, MESSAGE_CAPTCHA_MANQUANT } from "@/components/auth/Turnstile";
 
 export default function ForgotPasswordPage({
   searchParams,
@@ -16,12 +17,26 @@ export default function ForgotPasswordPage({
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [envoye, setEnvoye] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [jetonCaptcha, setJetonCaptcha] = useState<string | null>(null);
+  const [cleCaptcha, setCleCaptcha] = useState(0);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setErreur(null);
+    if (captchaActif && !jetonCaptcha) {
+      setErreur(MESSAGE_CAPTCHA_MANQUANT);
+      return;
+    }
     setLoading(true);
-    await demanderReinitialisationMotDePasse(email);
+    const { error } = await demanderReinitialisationMotDePasse(email, jetonCaptcha);
     setLoading(false);
+    setJetonCaptcha(null);
+    setCleCaptcha((n) => n + 1);
+    if (error) {
+      setErreur(error);
+      return;
+    }
     setEnvoye(true);
   }
 
@@ -65,6 +80,10 @@ export default function ForgotPasswordPage({
               className="rounded-xl border border-line bg-card px-3 py-2 text-ink"
             />
           </label>
+
+          <Turnstile key={cleCaptcha} onJeton={setJetonCaptcha} />
+
+          {erreur && <p className="text-sm text-status-impaye">{erreur}</p>}
 
           <button
             type="submit"

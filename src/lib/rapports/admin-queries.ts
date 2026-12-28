@@ -22,10 +22,12 @@ export async function getEvolutionCaPlateforme(): Promise<CaMensuel[]> {
   return (data ?? []).map((ligne) => ({ mois: ligne.mois, ca: Number(ligne.ca) }));
 }
 
+// ca : null quand le montant est masqué (pas d'autorisation motivée en cours
+// sur la boutique) ; à afficher « — », jamais 0.
 export type ComparatifCommercant = {
   commercantId: string;
   nomCommerce: string;
-  ca: number;
+  ca: number | null;
   nombreVentes: number;
 };
 
@@ -56,16 +58,20 @@ export async function getComparatifCommercantsPage(
   const debutPage = (page - 1) * pageSize;
   const finPage = debutPage + pageSize - 1;
 
+  // Noms par fonction gardée (boutiques.voir) : la table commercants n'est
+  // lisible que par son propriétaire.
   const {
     data: commercants,
     error,
     count,
   } = await supabase
-    .from("commercants")
-    .select("id, nom_commerce", { count: "exact" })
+    .rpc("admin_noms_boutiques", { p_ids: null }, { count: "exact" })
     .order("nom_commerce", { ascending: true })
+    .order("id", { ascending: true })
     .range(debutPage, finPage);
 
+  // Sans boutiques.voir (Analyste) : pas de comparatif par boutique.
+  if (error?.code === "42501") return { lignes: [], total: 0 };
   if (error) throw new Error(error.message);
   if (!commercants || commercants.length === 0) return { lignes: [], total: count ?? 0 };
 
@@ -75,8 +81,7 @@ export async function getComparatifCommercantsPage(
   const lignes = commercants.map((commercant) => ({
     commercantId: commercant.id,
     nomCommerce: commercant.nom_commerce,
-    ca: parCommercant.get(commercant.id)?.ca ?? 0,
-    nombreVentes: parCommercant.get(commercant.id)?.nombreVentes ?? 0,
+    ...chiffresDuMois(parCommercant, commercant.id),
   }));
 
   return { lignes, total: count ?? 0 };
@@ -100,7 +105,7 @@ export async function getComparatifCommercants(): Promise<ComparatifCommercant[]
 
   const [commercants, parCommercant] = await Promise.all([
     lireTout((d, f) =>
-      supabase.from("commercants").select("id, nom_commerce").order("id").range(d, f),
+      supabase.rpc("admin_noms_boutiques", { p_ids: null }).order("id").range(d, f),
     ),
     caParCommercant(debut, fin, null),
   ]);
@@ -108,9 +113,18 @@ export async function getComparatifCommercants(): Promise<ComparatifCommercant[]
   return (commercants.data ?? []).map((commercant) => ({
     commercantId: commercant.id,
     nomCommerce: commercant.nom_commerce,
-    ca: parCommercant.get(commercant.id)?.ca ?? 0,
-    nombreVentes: parCommercant.get(commercant.id)?.nombreVentes ?? 0,
+    ...chiffresDuMois(parCommercant, commercant.id),
   }));
+}
+
+// Aucune ligne SQL (aucune vente ce mois) : montant non communiqué (null,
+// affiché « — ») plutôt que 0, pour qu'un montant ne s'affiche jamais sans
+// autorisation motivée.
+function chiffresDuMois(
+  parCommercant: Map<string, { ca: number | null; nombreVentes: number }>,
+  commercantId: string,
+): { ca: number | null; nombreVentes: number } {
+  return parCommercant.get(commercantId) ?? { ca: null, nombreVentes: 0 };
 }
 
 // CA + nombre de ventes par commerçant, agrégés en SQL (fonction
@@ -120,7 +134,7 @@ async function caParCommercant(
   debut: string,
   fin: string,
   commercantIds: string[] | null,
-): Promise<Map<string, { ca: number; nombreVentes: number }>> {
+): Promise<Map<string, { ca: number | null; nombreVentes: number }>> {
   const supabase = await createClient();
   const { data, error } = await lireTout((d, f) =>
     supabase
@@ -137,7 +151,10 @@ async function caParCommercant(
   return new Map(
     data.map((ligne) => [
       ligne.commercant_id,
-      { ca: Number(ligne.ca), nombreVentes: Number(ligne.nombre_ventes) },
+      {
+        ca: ligne.ca === null ? null : Number(ligne.ca),
+        nombreVentes: Number(ligne.nombre_ventes),
+      },
     ]),
   );
 }
