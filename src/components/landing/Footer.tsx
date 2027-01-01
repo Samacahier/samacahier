@@ -3,6 +3,8 @@ const LIENS_PRODUIT = [
   { href: "/register", label: "Créer un compte" },
   { href: "/login", label: "Se connecter" },
   { href: "/confidentialite", label: "Confidentialité" },
+  { href: "/conditions-utilisation", label: "Conditions d'utilisation" },
+  { href: "/exercer-mes-droits", label: "Exercer mes droits" },
 ];
 
 export default function Footer() {
