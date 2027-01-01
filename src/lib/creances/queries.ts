@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { lireTout } from "@/lib/utils/lire-tout";
 import type { Database, Creance } from "@/types/database";
 import { messageErreur } from "@/lib/utils/erreurs";
+import { lireBoutique } from "@/lib/equipe/boutique";
 
 type CreanceInsert = Database["public"]["Tables"]["creances"]["Insert"];
 
@@ -40,7 +41,7 @@ export async function createCreance(input: CreanceFormInput) {
 
   const { error } = await supabase
     .from("creances")
-    .insert({ ...input, commercant_id: user.id });
+    .insert({ ...input, montant_rembourse: 0, commercant_id: (await lireBoutique(supabase, user)).id });
 
   if (error) return { error: messageErreur(error, "creances") };
 
@@ -65,5 +66,27 @@ export async function deleteCreance(id: string) {
   if (error) return { error: messageErreur(error, "creances") };
 
   revalidatePath("/creances");
+  return { error: null };
+}
+
+export async function encaisserCreance(
+  id: string,
+  paiement: { montant: number; mode: string; date: string },
+): Promise<{ error: string | null }> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("encaisser_creance", {
+    p_creance_id: id,
+    p_montant: paiement.montant,
+    p_mode: paiement.mode,
+    p_date: paiement.date,
+  });
+
+  // P0001 : refus écrit pour le commerçant par la base.
+  if (error) return { error: error.code === "P0001" ? error.message : messageErreur(error, "creances") };
+
+  revalidatePath("/caisse");
+  revalidatePath("/dashboard");
+  revalidatePath("/rapports");
+  revalidatePath("/clients", "layout");
   return { error: null };
 }

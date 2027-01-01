@@ -19,7 +19,7 @@ const OPTIONS: { cle: Cle; nom: string; description: string }[] = [
   {
     cle: "notif_commercant_inactif",
     nom: "Commerçant inactif",
-    description: "Alerte après 14 jours sans activité",
+    description: "Alerte après la durée d'inactivité réglée",
   },
   {
     cle: "notif_resume_hebdo",

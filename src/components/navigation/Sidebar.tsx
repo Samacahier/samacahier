@@ -10,6 +10,8 @@ import {
   Package,
   Landmark,
   Users,
+  UsersRound,
+  FileText,
   Truck,
   BarChart3,
   User,
@@ -17,6 +19,8 @@ import {
   LogOut,
   type LucideIcon,
 } from "lucide-react";
+import { useBoutique } from "@/components/equipe/DroitsProvider";
+import { cheminAutorise } from "@/lib/equipe/droits";
 
 const LIENS: { href: string; label: string; Icone: LucideIcon }[] = [
   { href: "/dashboard", label: "Accueil", Icone: Home },
@@ -25,18 +29,21 @@ const LIENS: { href: string; label: string; Icone: LucideIcon }[] = [
   { href: "/stocks", label: "Stock", Icone: Package },
   { href: "/caisse", label: "Trésorerie", Icone: Landmark },
   { href: "/clients", label: "Clients", Icone: Users },
+  { href: "/documents", label: "Devis et factures", Icone: FileText },
   { href: "/fournisseurs", label: "Fournisseurs", Icone: Truck },
   { href: "/rapports", label: "Rapports", Icone: BarChart3 },
 ];
 
 const LIENS_COMPTE: { href: string; label: string; Icone: LucideIcon }[] = [
   { href: "/profil", label: "Profil", Icone: User },
+  { href: "/equipe", label: "Mon équipe", Icone: UsersRound },
   { href: "/parametres", label: "Paramètres", Icone: Settings },
 ];
 
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const boutique = useBoutique();
 
   async function handleSignOut() {
     const supabase = createClient();
@@ -52,7 +59,7 @@ export default function Sidebar() {
       </div>
 
       <nav className="flex flex-col gap-1.5">
-        {LIENS.map((lien) => {
+        {LIENS.filter((l) => cheminAutorise(l.href, boutique)).map((lien) => {
           const actif = pathname === lien.href || pathname.startsWith(`${lien.href}/`);
 
           return (
@@ -71,7 +78,7 @@ export default function Sidebar() {
       </nav>
 
       <div className="mt-auto flex flex-col gap-1.5 border-t border-line pt-4">
-        {LIENS_COMPTE.map((lien) => {
+        {LIENS_COMPTE.filter((l) => cheminAutorise(l.href, boutique)).map((lien) => {
           const actif = pathname === lien.href || pathname.startsWith(`${lien.href}/`);
 
           return (

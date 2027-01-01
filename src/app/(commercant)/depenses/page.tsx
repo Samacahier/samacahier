@@ -3,6 +3,7 @@ import Pagination from "@/components/admin/Pagination";
 import { listDepensesPage } from "@/lib/depenses/queries";
 import { listFournisseurs } from "@/lib/fournisseurs/queries";
 import DepenseList from "@/components/depenses/DepenseList";
+import { getBoutique } from "@/lib/equipe/boutique";
 
 const PAR_PAGE = 50;
 
@@ -18,9 +19,10 @@ export default async function DepensesPage({
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  const boutique = await getBoutique();
 
   const [resultat, fournisseurs] = user
-    ? await Promise.all([listDepensesPage(user.id, page, PAR_PAGE), listFournisseurs(user.id)])
+    ? await Promise.all([listDepensesPage(boutique!.id, page, PAR_PAGE), listFournisseurs(boutique!.id)])
     : [{ depenses: [], total: 0 }, []];
 
   return (

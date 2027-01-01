@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { lireTout } from "@/lib/utils/lire-tout";
 import type { Database, Fournisseur } from "@/types/database";
 import { messageErreur } from "@/lib/utils/erreurs";
+import { lireBoutique } from "@/lib/equipe/boutique";
 
 type FournisseurInsert = Database["public"]["Tables"]["fournisseurs"]["Insert"];
 
@@ -40,7 +41,7 @@ export async function createFournisseur(input: FournisseurFormInput) {
 
   const { error } = await supabase
     .from("fournisseurs")
-    .insert({ ...input, commercant_id: user.id });
+    .insert({ ...input, commercant_id: (await lireBoutique(supabase, user)).id });
 
   if (error) return { error: messageErreur(error, "fournisseurs") };
 

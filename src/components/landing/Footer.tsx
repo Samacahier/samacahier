@@ -41,17 +41,22 @@ export default function Footer() {
               Contact
             </div>
             <a
-              href="mailto:contact@sama-cahier.com"
+              href="mailto:contact@suturagroupe.com"
               className="text-[14.5px] text-ink-muted transition-colors hover:text-accent-dark"
             >
-              contact@sama-cahier.com
+              contact@suturagroupe.com
             </a>
             <span className="text-[14.5px] text-ink-muted">Dakar, Sénégal</span>
           </div>
         </div>
 
         <div className="flex flex-col items-start gap-2.5 pt-6 text-[13px] text-ink-muted sm:flex-row sm:items-center sm:justify-between">
-          <span>© {annee} Sama Cahier. Tous droits réservés.</span>
+          <span>
+            © {annee} Sama Cahier. Tous droits réservés.{" "}
+            <a href="/confidentialite" className="underline hover:text-accent-dark">
+              Politique de confidentialité
+            </a>
+          </span>
           <span className="font-hand text-[19px] text-accent-dark">Tenu avec soin ✎</span>
         </div>
       </div>

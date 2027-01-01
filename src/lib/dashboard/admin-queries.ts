@@ -61,7 +61,7 @@ export type AdminKpis = {
 // listes complètes, tronquées à 1000 lignes par l'API Supabase : c'est ce
 // qui bloquait "Commerçants actifs" à 1000 et faussait le CA du mois et le
 // nombre d'inactifs. Un commerçant est inactif s'il n'a ni vente, ni dépense,
-// ni mouvement de caisse depuis 14 jours (date d'inscription à défaut).
+// ni mouvement de caisse depuis la durée réglée (14 jours par défaut) (date d'inscription à défaut).
 export async function getAdminKpis(): Promise<AdminKpis> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("admin_kpis");

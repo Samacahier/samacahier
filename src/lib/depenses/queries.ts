@@ -6,7 +6,6 @@ import type { Database, Depense } from "@/types/database";
 import { messageErreur } from "@/lib/utils/erreurs";
 
 type DepenseInsert = Database["public"]["Tables"]["depenses"]["Insert"];
-type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
 
 export type DepenseFormInput = Omit<
   DepenseInsert,
@@ -39,80 +38,27 @@ export async function listDepensesPage(
   return { depenses: data ?? [], total: count ?? 0 };
 }
 
-// Chaque dépense enregistrée débite automatiquement la poche choisie
-// (source) dans Trésorerie, via une sortie de caisse liée.
-async function syncCaisseForDepense(supabase: SupabaseServerClient, depense: Depense): Promise<string | null> {
-  const { data: existante } = await supabase
-    .from("caisse")
-    .select("id")
-    .eq("depense_id", depense.id)
-    .maybeSingle();
+// La dépense et sa sortie de la poche choisie (source) sont écrites par la base,
+// d'un seul bloc.
+async function enregistrer(input: Partial<DepenseFormInput>, id: string | null) {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("enregistrer_depense", { p_depense: input, p_id: id });
 
-  const payload = {
-    commercant_id: depense.commercant_id,
-    type_mouvement: "sortie" as const,
-    type_poche: depense.source,
-    montant: depense.montant,
-    motif: `Dépense — ${depense.libelle}`,
-    date_mouvement: depense.date_depense,
-    depense_id: depense.id,
-  };
+  // P0001 : refus écrit pour le commerçant par la base.
+  if (error) return { error: error.code === "P0001" ? error.message : messageErreur(error, "depenses") };
 
-  const { error } = existante
-    ? await supabase.from("caisse").update(payload).eq("id", existante.id)
-    : await supabase.from("caisse").insert(payload);
-  return error ? error.message : null;
+  revalidatePath("/depenses");
+  revalidatePath("/caisse");
+  return { error: null };
 }
 
 export async function createDepense(input: DepenseFormInput) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return { error: "Non authentifié." };
-
-  const { data: depense, error } = await supabase
-    .from("depenses")
-    .insert({ ...input, commercant_id: user.id })
-    .select()
-    .single();
-
-  if (error) return { error: messageErreur(error, "depenses") };
-
-  const erreurSync = await syncCaisseForDepense(supabase, depense);
-  if (erreurSync) {
-    // Journalisé (Vercel → Logs) au lieu d'être ignoré ; pas d'erreur au
-    // formulaire, la dépense étant déjà enregistrée (évite un doublon).
-    console.error(`[depenses] dépense ${depense.id} : synchronisation caisse échouée :`, erreurSync);
-  }
-
-  revalidatePath("/depenses");
-  revalidatePath("/caisse");
-  return { error: null };
+  return enregistrer(input, null);
 }
 
-export async function updateDepense(id: string, input: Partial<DepenseFormInput>) {
-  const supabase = await createClient();
-  const { data: depense, error } = await supabase
-    .from("depenses")
-    .update(input)
-    .eq("id", id)
-    .select()
-    .single();
-
-  if (error) return { error: messageErreur(error, "depenses") };
-
-  const erreurSync = await syncCaisseForDepense(supabase, depense);
-  if (erreurSync) {
-    // Journalisé (Vercel → Logs) au lieu d'être ignoré ; pas d'erreur au
-    // formulaire, la dépense étant déjà enregistrée (évite un doublon).
-    console.error(`[depenses] dépense ${depense.id} : synchronisation caisse échouée :`, erreurSync);
-  }
-
-  revalidatePath("/depenses");
-  revalidatePath("/caisse");
-  return { error: null };
+// Le formulaire envoie tous les champs : un champ absent serait vidé.
+export async function updateDepense(id: string, input: DepenseFormInput) {
+  return enregistrer(input, id);
 }
 
 export async function deleteDepense(id: string) {

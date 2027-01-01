@@ -6,10 +6,11 @@ import {
   updateCreance,
   type CreanceFormInput,
 } from "@/lib/creances/queries";
-import type { Creance } from "@/types/database";
+import type { Client, Creance } from "@/types/database";
 
 type CreanceFormProps = {
   creance?: Creance;
+  clients: Client[];
   onSuccess: () => void;
   onCancel: () => void;
 };
@@ -22,15 +23,13 @@ const STATUTS = [
   { value: "en_retard", label: "En retard" },
 ] as const;
 
-export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFormProps) {
+export default function CreanceForm({ creance, clients, onSuccess, onCancel }: CreanceFormProps) {
   const [clientNom, setClientNom] = useState(creance?.client_nom ?? "");
+  const [clientId, setClientId] = useState(creance?.client_id ?? "");
   const [clientTelephone, setClientTelephone] = useState(
     creance?.client_telephone ?? "",
   );
   const [montant, setMontant] = useState(creance?.montant ?? 0);
-  const [montantRembourse, setMontantRembourse] = useState(
-    creance?.montant_rembourse ?? 0,
-  );
   const [statut, setStatut] = useState<CreanceFormInput["statut"]>(
     creance?.statut ?? "en_cours",
   );
@@ -44,10 +43,10 @@ export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFor
     setLoading(true);
 
     const input: CreanceFormInput = {
+      client_id: clientId || null,
       client_nom: clientNom,
       client_telephone: clientTelephone || null,
       montant,
-      montant_rembourse: montantRembourse,
       statut,
       date_echeance: dateEcheance || null,
     };
@@ -68,6 +67,30 @@ export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFor
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3 rounded-2xl bg-card p-4">
+      {clients.length > 0 && (
+        <label className="flex flex-col gap-1 text-sm text-ink-muted">
+          Client existant (facultatif)
+          <select
+            value={clientId}
+            onChange={(event) => {
+              const choisi = clients.find((c) => c.id === event.target.value);
+              setClientId(choisi?.id ?? "");
+              if (!choisi) return;
+              setClientNom(choisi.nom);
+              setClientTelephone(choisi.telephone ?? "");
+            }}
+            className={CHAMP}
+          >
+            <option value="">Aucun</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nom}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm text-ink-muted">
           Client
@@ -75,7 +98,10 @@ export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFor
             type="text"
             required
             value={clientNom}
-            onChange={(event) => setClientNom(event.target.value)}
+            onChange={(event) => {
+              setClientNom(event.target.value);
+              setClientId("");
+            }}
             className={CHAMP}
           />
         </label>
@@ -104,18 +130,6 @@ export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFor
             className={CHAMP}
           />
         </label>
-
-        <label className="flex flex-col gap-1 text-sm text-ink-muted">
-          Montant remboursé (FCFA)
-          <input
-            type="number"
-            min={0}
-            step="any"
-            value={montantRembourse}
-            onChange={(event) => setMontantRembourse(Number(event.target.value))}
-            className={CHAMP}
-          />
-        </label>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -128,7 +142,7 @@ export default function CreanceForm({ creance, onSuccess, onCancel }: CreanceFor
             }
             className={CHAMP}
           >
-            {STATUTS.map((option) => (
+            {STATUTS.filter((option) => option.value !== "soldee" || creance?.statut === "soldee").map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>

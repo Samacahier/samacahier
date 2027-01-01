@@ -1,12 +1,16 @@
 "use client";
 
 import { useState } from "react";
+import Modal from "@/components/ui/Modal";
 import CreanceForm from "./CreanceForm";
+import EncaisserForm from "./EncaisserForm";
 import { deleteCreance } from "@/lib/creances/queries";
-import type { Creance } from "@/types/database";
+import type { Client, Creance } from "@/types/database";
+import { usePeut } from "@/components/equipe/DroitsProvider";
 
 type CreanceListProps = {
   creances: Creance[];
+  clients: Client[];
 };
 
 const STATUT_LABELS: Record<Creance["statut"], string> = {
@@ -15,13 +19,24 @@ const STATUT_LABELS: Record<Creance["statut"], string> = {
   en_retard: "En retard",
 };
 
-export default function CreanceList({ creances }: CreanceListProps) {
+export default function CreanceList({ creances, clients }: CreanceListProps) {
+  const corrige = usePeut()("corriger");
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const [aEncaisser, setAEncaisser] = useState<Creance | null>(null);
+
+  const boutonEncaisser = (creance: Creance) =>
+    creance.statut !== "soldee" &&
+    creance.montant > creance.montant_rembourse && (
+      <button type="button" onClick={() => setAEncaisser(creance)} className="min-h-12 font-semibold text-accent-dark underline">
+        Encaisser
+      </button>
+    );
+
   async function handleDelete(id: string) {
-    if (!window.confirm("Supprimer cette créance ?")) return;
+    if (!window.confirm("Supprimer ce crédit ?")) return;
 
     setDeletingId(id);
     await deleteCreance(id);
@@ -31,25 +46,32 @@ export default function CreanceList({ creances }: CreanceListProps) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-ink">Créances</h2>
+        <h2 className="text-lg font-semibold text-ink">Crédits</h2>
         <button
           type="button"
           onClick={() => setShowCreateForm((value) => !value)}
           className="rounded-xl bg-accent px-3 py-2 font-medium text-white"
         >
-          {showCreateForm ? "Fermer" : "Nouvelle créance"}
+          {showCreateForm ? "Fermer" : "Nouveau crédit"}
         </button>
       </div>
 
       {showCreateForm && (
         <CreanceForm
+          clients={clients}
           onSuccess={() => setShowCreateForm(false)}
           onCancel={() => setShowCreateForm(false)}
         />
       )}
 
+      {aEncaisser && (
+        <Modal title="Encaisser un paiement" onClose={() => setAEncaisser(null)}>
+          <EncaisserForm creance={aEncaisser} onFini={() => setAEncaisser(null)} />
+        </Modal>
+      )}
+
       {creances.length === 0 ? (
-        <p className="text-sm text-ink-muted">Aucune créance enregistrée.</p>
+        <p className="text-sm text-ink-muted">Aucun crédit enregistré.</p>
       ) : (
         <>
           {/* Mobile/tablette (<1024px) : cartes empilées */}
@@ -57,6 +79,7 @@ export default function CreanceList({ creances }: CreanceListProps) {
             {creances.map((creance) =>
               editingId === creance.id ? (
                 <CreanceForm
+          clients={clients}
                   key={creance.id}
                   creance={creance}
                   onSuccess={() => setEditingId(null)}
@@ -77,22 +100,27 @@ export default function CreanceList({ creances }: CreanceListProps) {
                     </span>
                     <span>Échéance : {creance.date_echeance ?? "—"}</span>
                   </div>
-                  <div className="mt-3 flex gap-3 border-t border-line pt-3 text-sm">
-                    <button
-                      type="button"
-                      onClick={() => setEditingId(creance.id)}
-                      className="underline"
-                    >
-                      Modifier
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(creance.id)}
-                      disabled={deletingId === creance.id}
-                      className="text-status-impaye underline disabled:opacity-50"
-                    >
-                      Supprimer
-                    </button>
+                  <div className="mt-3 flex items-center gap-4 border-t border-line pt-1 text-sm">
+                    {boutonEncaisser(creance)}
+                    {corrige && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(creance.id)}
+                        className="underline"
+                      >
+                        Modifier
+                      </button>
+                    )}
+                    {corrige && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(creance.id)}
+                        disabled={deletingId === creance.id}
+                        className="text-status-impaye underline disabled:opacity-50"
+                      >
+                        Supprimer
+                      </button>
+                    )}
                   </div>
                 </div>
               ),
@@ -118,6 +146,7 @@ export default function CreanceList({ creances }: CreanceListProps) {
                   <tr key={creance.id}>
                     <td colSpan={6} className="py-2">
                       <CreanceForm
+          clients={clients}
                         creance={creance}
                         onSuccess={() => setEditingId(null)}
                         onCancel={() => setEditingId(null)}
@@ -134,22 +163,27 @@ export default function CreanceList({ creances }: CreanceListProps) {
                     <td className="py-2">{STATUT_LABELS[creance.statut]}</td>
                     <td className="py-2">{creance.date_echeance ?? "—"}</td>
                     <td className="py-2">
-                      <div className="flex gap-2 lg:opacity-0 lg:transition-opacity lg:group-hover:opacity-100">
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(creance.id)}
-                          className="underline"
-                        >
-                          Modifier
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(creance.id)}
-                          disabled={deletingId === creance.id}
-                          className="text-status-impaye underline disabled:opacity-50"
-                        >
-                          Supprimer
-                        </button>
+                      <div className="flex items-center gap-3">
+                        {boutonEncaisser(creance)}
+                        {corrige && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(creance.id)}
+                            className="underline"
+                          >
+                            Modifier
+                          </button>
+                        )}
+                        {corrige && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(creance.id)}
+                            disabled={deletingId === creance.id}
+                            className="text-status-impaye underline disabled:opacity-50"
+                          >
+                            Supprimer
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

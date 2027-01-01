@@ -3,6 +3,7 @@
 // ne fait que valider, appliquer le blocage par IP et ouvrir la session.
 // Jamais de code, de numéro ni de jeton dans les journaux.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { corpsEnvoiLien, defiPkceValide } from "./defi.js";
 import { choisirIp } from "./ip.js";
 import { erreur, json, preflight } from "./reponses.ts";
 
@@ -62,6 +63,16 @@ function erreurDefinirCode(e: { message?: string; code?: string }): Response {
   if (code in connues) return erreur(code, connues[code]);
   console.error("definir_code a échoué", e.code);
   return erreur("erreur_serveur", 500);
+}
+
+// Traduit le refus renvoyé par verifier_code ; null = code accepté.
+function refusCode(ligne: { erreur: string | null; user_id: string | null }): Response | null {
+  const e = ligne.erreur;
+  if (e === "incorrect") return erreur("incorrect", 401);
+  if (e?.startsWith("bloque:")) return erreur("bloque", 429, { minutes: Number(e.split(":")[1]) });
+  if (e === "suspendu") return erreur("suspendu", 403);
+  if (e || !ligne.user_id) return erreur("erreur_serveur", 500);
+  return null;
 }
 
 // Ouvre une session pour cet utilisateur : lien magique généré côté serveur
@@ -170,11 +181,8 @@ async function connexion(c: Corps, req: Request): Promise<Response> {
   const ligne = Array.isArray(data) ? data[0] : null;
   if (error || !ligne) return erreur("erreur_serveur", 500);
 
-  const e: string | null = ligne.erreur;
-  if (e === "incorrect") return erreur("incorrect", 401);
-  if (e?.startsWith("bloque:")) return erreur("bloque", 429, { minutes: Number(e.split(":")[1]) });
-  if (e === "suspendu") return erreur("suspendu", 403);
-  if (e || !ligne.user_id) return erreur("erreur_serveur", 500);
+  const refus = refusCode(ligne);
+  if (refus) return refus;
 
   // Le code est bon : on vérifie le téléphone (jamais avant, pour ne rien révéler à qui devine).
   const app = await verifierAppareil(ligne.user_id, c);
@@ -233,6 +241,151 @@ async function delier(c: Corps, req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
+// Vide le dossier d'un compte dans un bucket, sous-dossiers compris (entrées sans id).
+// Borné : on échoue plutôt que de relister sans fin ce que le stockage ne retire pas.
+async function viderDossier(bucket: string, dossier: string): Promise<boolean> {
+  const stockage = admin.storage.from(bucket);
+  let precedent = "";
+  for (let passe = 0; passe < 100; passe++) {
+    const { data, error } = await stockage.list(dossier, { limit: 100 });
+    if (error) return false;
+    if (data.length === 0) return true;
+    const vu = data.map((e) => e.name).join("/");
+    if (vu === precedent) return false;
+    precedent = vu;
+    for (const sous of data.filter((e) => e.id === null)) {
+      if (!(await viderDossier(bucket, `${dossier}/${sous.name}`))) return false;
+    }
+    const fichiers = data.filter((e) => e.id !== null).map((e) => `${dossier}/${e.name}`);
+    if (fichiers.length > 0 && (await stockage.remove(fichiers)).error) return false;
+  }
+  return false;
+}
+
+// Une table pas encore déployée vaut « aucune ligne ».
+const tableAbsente = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
+
+// Suppression définitive de la boutique par son propriétaire : la session ne
+// suffit pas, il faut aussi le téléphone lié et le code.
+async function supprimer(c: Corps, req: Request): Promise<Response> {
+  const jeton = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!jeton) return erreur("non_connecte", 401);
+  const { data, error } = await admin.auth.getUser(jeton);
+  if (error || !data.user) return erreur("non_connecte", 401);
+  const id = data.user.id;
+  // Lecture seule, pas lier_appareil : un code faux ne doit jamais lier un téléphone.
+  const appareil = texte(c.appareil_id);
+  if (!FORME_APPAREIL.test(appareil)) return erreur("appareil_requis", 400);
+  const { data: lie, error: errAppareil } = await admin.from("appareils").select("appareil_id").eq("commercant_id", id).maybeSingle();
+  if (errAppareil) return erreur("erreur_serveur", 500);
+  if (lie?.appareil_id !== appareil) return erreur("autre_appareil", 403);
+  if (!(await reserver(`supprimer-user:${id}`, 10, "1 hour"))) return erreur("trop_de_demandes", 429);
+
+  // L'équipe admin se supprime par SQL (journal et dernier super admin) ;
+  // un employé est retiré par le propriétaire de la boutique.
+  for (const [table, refus] of [["equipe_admin", "equipe"], ["equipe_boutique", "employe"]]) {
+    const { data: ligne, error: errTable } = await admin.from(table).select("user_id").eq("user_id", id).maybeSingle();
+    if (errTable && !tableAbsente(errTable)) return erreur("erreur_serveur", 500);
+    if (ligne) return erreur(refus, 403);
+  }
+  // Admins d'avant equipe_admin : seul le rôle du profil les désigne.
+  const { data: profil, error: errProfil } = await admin.from("profiles").select("role").eq("id", id).maybeSingle();
+  if (errProfil) return erreur("erreur_serveur", 500);
+  if (profil?.role === "admin") return erreur("equipe", 403);
+
+  const { data: acces, error: errAcces } = await admin.from("codes_acces").select("telephone, doit_changer").eq("user_id", id).maybeSingle();
+  if (errAcces) return erreur("erreur_serveur", 500);
+  if (!acces) return erreur("numero_absent", 403);
+  // Un code provisoire (donné par le support) n'autorise pas une suppression définitive.
+  if (acces.doit_changer) return erreur("incorrect", 401);
+  const { data: verif, error: errCode } = await admin.rpc("verifier_code", {
+    p_telephone: acces.telephone,
+    p_code: texte(c.code),
+  });
+  const ligne = Array.isArray(verif) ? verif[0] : null;
+  if (errCode || !ligne) return erreur("erreur_serveur", 500);
+  const refus = refusCode(ligne);
+  if (refus) return refus;
+  if (ligne.user_id !== id) return erreur("erreur_serveur", 500);
+
+  // Les employés sont lus avant tout effacement : la cascade emporterait la liste.
+  const { data: employes, error: errEmployes } = await admin.from("equipe_boutique").select("user_id").eq("commercant_id", id);
+  if (errEmployes && !tableAbsente(errEmployes)) return erreur("erreur_serveur", 500);
+
+  // Les fichiers d'abord : une fois le compte supprimé, plus personne ne pourrait relancer.
+  for (const bucket of ["produits", "logos"]) {
+    if (!(await viderDossier(bucket, id))) return erreur("erreur_serveur", 500);
+  }
+  for (const userId of [...(employes ?? []).map((e) => e.user_id), id]) {
+    const { error: errSuppression } = await admin.auth.admin.deleteUser(userId);
+    if (errSuppression) {
+      console.error("suppression de compte impossible", errSuppression.code ?? errSuppression.status);
+      return erreur("erreur_serveur", 500);
+    }
+  }
+
+  // Une photo envoyée en arrière-plan a pu arriver pendant la suppression. Le compte
+  // n'existe plus : un échec ici ne doit pas faire croire que rien n'a été effacé.
+  for (const bucket of ["produits", "logos"]) {
+    try {
+      if (!(await viderDossier(bucket, id))) console.error("second vidage du stockage incomplet");
+    } catch {
+      console.error("second vidage du stockage impossible");
+    }
+  }
+
+  // Même ligne que la suppression depuis le site : seul cible_id garde la trace du compte.
+  const { error: errJournal } = await admin.from("admin_logs").insert({
+    admin_id: null,
+    action: "suppression_compte",
+    commercant_id: null,
+    cible_type: "boutique",
+    cible_id: id,
+    resultat: "succes",
+    detail: "Suppression de compte par le commerçant lui-même",
+  });
+  if (errJournal) console.error("journalisation de la suppression impossible", errJournal.code);
+  return json({ ok: true });
+}
+
+// Code à usage unique affiché par le téléphone lié, pour ouvrir le site.
+async function codeWeb(c: Corps, req: Request): Promise<Response> {
+  const jeton = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!jeton) return erreur("non_connecte", 401);
+  const { data, error } = await admin.auth.getUser(jeton);
+  if (error || !data.user) return erreur("non_connecte", 401);
+  if (!(await reserver(`code-web:${data.user.id}`, 10, "1 hour"))) return erreur("trop_de_demandes", 429);
+
+  const { data: lignes, error: errCode } = await admin.rpc("creer_code_web", {
+    p_user_id: data.user.id,
+    p_appareil_id: texte(c.appareil_id),
+  });
+  const ligne = Array.isArray(lignes) ? lignes[0] : null;
+  if (errCode || !ligne) return erreur("erreur_serveur", 500);
+  if (ligne.erreur) return erreur(ligne.erreur, 403);
+  return json({ code_web: ligne.code, telephone: ligne.telephone });
+}
+
+// Connexion depuis un navigateur : numéro + ce code. Le téléphone reste le seul
+// appareil lié, et le code habituel à 4 chiffres n'ouvre rien ici.
+async function connexionWeb(c: Corps, req: Request): Promise<Response> {
+  const ipHash = await empreinteIp(req);
+  if (ipHash && !(await reserver(`connexion-web:${ipHash}`, 30, "1 hour"))) return erreur("trop_de_demandes", 429);
+
+  const { data, error } = await admin.rpc("verifier_code_web", {
+    p_telephone: texte(c.telephone),
+    p_code: texte(c.code),
+  });
+  const ligne = Array.isArray(data) ? data[0] : null;
+  if (error || !ligne) return erreur("erreur_serveur", 500);
+  if (ligne.erreur === "suspendu") return erreur("suspendu", 403);
+  if (ligne.erreur || !ligne.user_id) return erreur("incorrect", 401);
+
+  const session = await ouvrirSession(ligne.user_id);
+  if (!session) return erreur("erreur_serveur", 500);
+  return json({ session });
+}
+
 // Toujours { ok: true } : on ne révèle pas si le numéro existe. Limites : 10 par
 // IP et par heure, 1 par numéro et par 15 minutes (sinon on n'envoie rien).
 // La recherche et l'envoi se font en arrière-plan : le temps de réponse ne
@@ -242,8 +395,12 @@ async function codeOublieEmail(c: Corps, req: Request): Promise<Response> {
   const ipHash = await empreinteIp(req);
   const autorise = (!ipHash || (await reserver(`email-ip:${ipHash}`, 10, "1 hour"))) &&
     (!tel || (await reserver(`email-num:${await empreinte(tel)}`, 1, "15 minutes")));
-  if (tel && autorise) {
-    const envoi = envoyerLien(tel).catch(() => console.error("code-oublie-email : envoi impossible"));
+  // Défi PKCE : absent = application d'avant (envoi inchangé) ; fourni mais mal formé = rien n'est envoyé,
+  // et la réponse reste la même (on ne révèle rien).
+  const defi = defiPkceValide(c.code_challenge);
+  const defiRefuse = c.code_challenge !== undefined && c.code_challenge !== null && defi === null;
+  if (tel && autorise && !defiRefuse) {
+    const envoi = envoyerLien(tel, defi).catch(() => console.error("code-oublie-email : envoi impossible"));
     // deno-lint-ignore no-explicit-any
     const rt = (globalThis as any).EdgeRuntime;
     if (rt?.waitUntil) rt.waitUntil(envoi);
@@ -252,12 +409,23 @@ async function codeOublieEmail(c: Corps, req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
-async function envoyerLien(tel: string) {
+async function envoyerLien(tel: string, defi: string | null) {
   const { data: ligne } = await admin.from("codes_acces").select("user_id").eq("telephone", tel).maybeSingle();
   if (!ligne) return;
   const { data: u } = await admin.auth.admin.getUserById(ligne.user_id);
   const email = u?.user?.email;
   if (!email || email.endsWith(DOMAINE_TECHNIQUE)) return;
+  if (defi) {
+    // Le lien ramène seulement un code, qui ne s'échange qu'avec le vérificateur gardé sur le téléphone.
+    const r = await fetch(`${url}/auth/v1/otp?redirect_to=${encodeURIComponent(LIEN_NOUVEAU_CODE)}`, {
+      method: "POST",
+      headers: { apikey: cleAnon, "Content-Type": "application/json" },
+      body: JSON.stringify(corpsEnvoiLien(email, defi)),
+    });
+    if (!r.ok) console.error("code-oublie-email : envoi refusé");
+    return;
+  }
+  // Application d'avant le défi : flux implicite (le lien ramène la session). À fermer une fois les anciennes versions éteintes.
   const anon: SupabaseClient = createClient(url, cleAnon, options);
   await anon.auth.signInWithOtp({ email, options: { emailRedirectTo: LIEN_NOUVEAU_CODE, shouldCreateUser: false } });
 }
@@ -280,6 +448,9 @@ Deno.serve(async (req) => {
       case "definir-code": return await definirCode(corps, req);
       case "code-oublie-email": return await codeOublieEmail(corps, req);
       case "delier": return await delier(corps, req);
+      case "supprimer": return await supprimer(corps, req);
+      case "code-web": return await codeWeb(corps, req);
+      case "connexion-web": return await connexionWeb(corps, req);
       default: return erreur("requete_invalide", 400);
     }
   } catch {

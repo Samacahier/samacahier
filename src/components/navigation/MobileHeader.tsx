@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Menu, User, Settings, LogOut } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useBoutique } from "@/components/equipe/DroitsProvider";
 
 type MobileHeaderProps = {
   nomCommerce: string;
@@ -16,6 +17,7 @@ type MobileHeaderProps = {
 // les modales (bg-ink/55, z-[100]) pour assombrir tout l'écran, nav basse
 // comprise.
 export default function MobileHeader({ nomCommerce, email }: MobileHeaderProps) {
+  const { proprietaire } = useBoutique();
   const router = useRouter();
   const [ouvert, setOuvert] = useState(false);
 
@@ -56,13 +58,15 @@ export default function MobileHeader({ nomCommerce, email }: MobileHeaderProps) 
               <p className="mt-0.5 truncate text-xs text-ink-muted">{email}</p>
             </div>
 
-            <Link
-              href="/profil"
-              onClick={() => setOuvert(false)}
-              className="flex items-center gap-2.5 border-b border-line px-4 py-3 text-sm font-semibold text-ink"
-            >
-              <User className="h-4 w-4" /> Profil
-            </Link>
+            {proprietaire && (
+              <Link
+                href="/profil"
+                onClick={() => setOuvert(false)}
+                className="flex items-center gap-2.5 border-b border-line px-4 py-3 text-sm font-semibold text-ink"
+              >
+                <User className="h-4 w-4" /> Profil
+              </Link>
+            )}
             <Link
               href="/parametres"
               onClick={() => setOuvert(false)}

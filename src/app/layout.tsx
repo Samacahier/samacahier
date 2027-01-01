@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import EnregistrerSW from "@/components/pwa/EnregistrerSW";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 const DESCRIPTION =
-  "Sama Cahier est l'application de gestion quotidienne pour les petits commerces au Sénégal : ventes, dépenses, stock, créances et caisse, tout ce que vous notiez à la main, maintenant fiable et toujours avec vous.";
+  "Sama Cahier est l'application de gestion quotidienne pour les petits commerces au Sénégal : ventes, dépenses, stock, crédits et caisse, tout ce que vous notiez à la main, maintenant fiable et toujours avec vous.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://sama-cahier.com"),
@@ -47,7 +48,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="fr"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {children}
+        <EnregistrerSW />
+      </body>
     </html>
   );
 }

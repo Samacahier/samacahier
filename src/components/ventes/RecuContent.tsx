@@ -1,4 +1,8 @@
-import type { Vente } from "@/types/database";
+import { dateFr } from "@/lib/utils/format";
+import { libelleMode } from "@/lib/caisse/flux";
+import type { Vente, VenteAvecLignes } from "@/types/database";
+import { lignesDeVente, sousTotal } from "@/lib/ventes/panier";
+import { etatVente } from "@/lib/documents/format";
 
 export type RecuData = {
   nomCommerce: string;
@@ -6,14 +10,8 @@ export type RecuData = {
   adresse: string | null;
   activite: string | null;
   clientNom: string;
-  vente: Vente;
-};
-
-const MODE_PAIEMENT_LABELS: Record<string, string> = {
-  especes: "Espèces",
-  mobile_money: "Mobile money",
-  virement: "Virement",
-  autre: "Autre",
+  clientTelephone?: string | null;
+  vente: VenteAvecLignes;
 };
 
 const STATUT_LABELS: Record<Vente["statut"], string> = {
@@ -30,10 +28,9 @@ function formaterMontant(montant: number): string {
 // fidèlement le prototype thermique de Binetou, indépendant de la palette
 // du reste de l'app. Utilisé par la modale d'aperçu et par la page
 // /ventes/[id]/recu (lien de partage).
-export default function RecuContent({ nomCommerce, telephone, adresse, activite, clientNom, vente }: RecuData) {
-  const sousTotal = vente.quantite * vente.prix_unitaire;
-  const montantEncaisse = vente.montant_encaisse ?? 0;
-  const resteAPayer = Math.max(0, vente.montant_total - montantEncaisse);
+export default function RecuContent({ nomCommerce, telephone, adresse, activite, clientNom, clientTelephone, vente }: RecuData) {
+  const lignes = lignesDeVente(vente);
+  const { statut, encaisse: montantEncaisse, reste: resteAPayer } = etatVente(vente);
 
   return (
     <div
@@ -52,9 +49,10 @@ export default function RecuContent({ nomCommerce, telephone, adresse, activite,
 
       <div className="flex justify-between">
         <span>N° {vente.code_vente}</span>
-        <span>{vente.date_vente}</span>
+        <span>{dateFr(vente.date_vente)}</span>
       </div>
       <p className="font-bold">Client : {clientNom}</p>
+      {clientTelephone && <p>Tél. : {clientTelephone}</p>}
       <div className="h-1.5" />
 
       <div className="grid grid-cols-[1fr_2rem_3.5rem_3.75rem] gap-1 border-b border-black pb-1 font-bold">
@@ -63,17 +61,19 @@ export default function RecuContent({ nomCommerce, telephone, adresse, activite,
         <span className="text-right">PRIX</span>
         <span className="text-right">TOTAL</span>
       </div>
-      <div className="grid grid-cols-[1fr_2rem_3.5rem_3.75rem] gap-1">
-        <span className="truncate">{vente.description}</span>
-        <span className="text-right whitespace-nowrap">{vente.quantite}</span>
-        <span className="text-right whitespace-nowrap">{formaterMontant(vente.prix_unitaire)}</span>
-        <span className="text-right whitespace-nowrap">{formaterMontant(vente.montant_total)}</span>
-      </div>
+      {lignes.map((ligne, i) => (
+        <div key={ligne.id ?? i} className="grid grid-cols-[1fr_2rem_3.5rem_3.75rem] gap-1">
+          <span className="break-words">{ligne.description}</span>
+          <span className="text-right whitespace-nowrap">{ligne.quantite}</span>
+          <span className="text-right whitespace-nowrap">{formaterMontant(ligne.prix_unitaire)}</span>
+          <span className="text-right whitespace-nowrap">{formaterMontant(ligne.quantite * ligne.prix_unitaire)}</span>
+        </div>
+      ))}
       <div className="h-1.5" />
 
       <div className="flex justify-between">
         <span>Sous-total</span>
-        <span>{formaterMontant(sousTotal)}</span>
+        <span>{formaterMontant(sousTotal(lignes))}</span>
       </div>
       <div className="flex justify-between">
         <span>Remise</span>
@@ -94,12 +94,12 @@ export default function RecuContent({ nomCommerce, telephone, adresse, activite,
       </div>
       <div className="flex justify-between">
         <span>Mode de paiement</span>
-        <span>{MODE_PAIEMENT_LABELS[vente.mode_paiement] ?? vente.mode_paiement}</span>
+        <span>{libelleMode(vente.mode_paiement)}</span>
       </div>
       <div className="h-2" />
 
       <div className="border border-black px-4 py-1 font-bold inline-block">
-        {STATUT_LABELS[vente.statut]}
+        {STATUT_LABELS[statut]}
       </div>
 
       <div className="my-2 border-t border-dashed border-black" />

@@ -68,6 +68,37 @@ export function dateCourte(date: string | null): string {
   });
 }
 
+const ENTETE = [
+  "Établissement",
+  "Commerçant",
+  "E-mail",
+  "Téléphone",
+  "Inscription",
+  "Dernière connexion",
+  "Dernière vente",
+  "Jours sans activité",
+  "Nombre de ventes",
+  "Statut",
+  "Compte",
+];
+
+function valeurs(l: ActiviteCommercantSql): (string | number | null)[] {
+  const date = (d: string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+  return [
+    l.nom_commerce,
+    l.nom_commercant,
+    l.email?.endsWith("@telephone.sama-cahier.com") ? "" : l.email,
+    l.telephone,
+    date(l.inscrit_le),
+    date(l.derniere_connexion),
+    date(l.derniere_vente),
+    joursDepuis(l.derniere_activite ?? l.inscrit_le),
+    Number(l.nombre_ventes),
+    l.statut === "actif" ? "Actif" : "Inactif",
+    l.compte_actif ? "Ouvert" : "Désactivé",
+  ];
+}
+
 // CSV pour Excel (version française) : séparateur « ; », BOM UTF-8 pour les
 // accents, guillemets doublés. Une cellule qui commence par = + - @ est
 // préfixée d'une apostrophe pour qu'Excel ne l'exécute pas comme formule.
@@ -77,34 +108,18 @@ export function versCsv(lignes: ActiviteCommercantSql[]): string {
     if (/^[=+\-@\t\r]/.test(texte)) texte = `'${texte}`;
     return `"${texte.replace(/"/g, '""')}"`;
   };
-  const date = (d: string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
-  const entete = [
-    "Établissement",
-    "E-mail",
-    "Téléphone",
-    "Inscription",
-    "Dernière connexion",
-    "Dernière vente",
-    "Jours sans activité",
-    "Nombre de ventes",
-    "Statut",
-    "Compte",
+  const rangees = [ENTETE, ...lignes.map(valeurs)];
+  return "\uFEFF" + rangees.map((r) => r.map(cellule).join(";")).join("\r\n") + "\r\n";
+}
+
+// Cellules typées « texte » : un nom commençant par « = » n'est jamais une formule.
+export function versExcel(lignes: ActiviteCommercantSql[]) {
+  return [
+    ENTETE.map((v) => ({ value: v, type: String, fontWeight: "bold" as const })),
+    ...lignes.map((l) =>
+      valeurs(l).map((v) =>
+        typeof v === "number" ? { value: v, type: Number } : { value: v ?? "", type: String },
+      ),
+    ),
   ];
-  const corps = lignes.map((l) =>
-    [
-      l.nom_commerce,
-      l.email,
-      l.telephone,
-      date(l.inscrit_le),
-      date(l.derniere_connexion),
-      date(l.derniere_vente),
-      joursDepuis(l.derniere_activite ?? l.inscrit_le),
-      Number(l.nombre_ventes),
-      l.statut === "actif" ? "Actif" : "Inactif",
-      l.compte_actif ? "Ouvert" : "Désactivé",
-    ]
-      .map(cellule)
-      .join(";"),
-  );
-  return "﻿" + [entete.map(cellule).join(";"), ...corps].join("\r\n") + "\r\n";
 }

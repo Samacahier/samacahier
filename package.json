@@ -7,17 +7,21 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:sql": "node supabase/tests/migrations.test.mjs supabase/migrations",
+    "test": "node --test tests/*.test.mjs",
+    "test:sql": "node supabase/tests/migrations.test.mjs supabase/migrations && node supabase/tests/ventes.test.mjs supabase/migrations && node supabase/tests/stock.test.mjs supabase/migrations && node supabase/tests/encaisser.test.mjs supabase/migrations && node supabase/tests/clotures.test.mjs supabase/migrations && node supabase/tests/documents.test.mjs supabase/migrations && node supabase/tests/packs.test.mjs supabase/migrations && node supabase/tests/equipe.test.mjs supabase/migrations && node supabase/tests/inactivite.test.mjs supabase/migrations && node supabase/tests/corrections.test.mjs supabase/migrations && node supabase/tests/codes-web.test.mjs supabase/migrations && node supabase/tests/couts.test.mjs supabase/migrations && node supabase/tests/ecarts.test.mjs supabase/migrations",
     "test:sql:admin": "node supabase/tests/admin.test.mjs supabase/migrations",
-    "test:ip": "node supabase/tests/ip.test.mjs"
+    "test:ip": "node supabase/tests/ip.test.mjs",
+    "test:defi": "node supabase/tests/defi-pkce.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.4",
     "@supabase/supabase-js": "^2.112.3",
+    "jspdf": "^4.2.1",
     "lucide-react": "^1.32.0",
     "next": "16.3.1",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "write-excel-file": "^4.1.24"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.15",

@@ -71,7 +71,7 @@ export default function ComparatifTable({ lignes }: ComparatifTableProps) {
           <div className="flex flex-col gap-3 lg:hidden">
             {lignes.map((ligne) => (
               <div key={ligne.commercantId} className="rounded-2xl bg-card p-4">
-                <p className="mb-2 font-medium text-ink">{ligne.nomCommerce}</p>
+                <p className="mb-2 font-medium text-ink">{ligne.nomCommerce || "Sans nom"}</p>
                 <div className="flex items-center justify-between text-sm text-ink-muted">
                   <span>CA du mois</span>
                   <span className="font-medium text-ink">{montantOuTiret(ligne.ca)}</span>
@@ -97,7 +97,7 @@ export default function ComparatifTable({ lignes }: ComparatifTableProps) {
               <tbody>
                 {lignes.map((ligne) => (
                   <tr key={ligne.commercantId} className="border-b border-line">
-                    <td className="py-2 text-ink">{ligne.nomCommerce}</td>
+                    <td className="py-2 text-ink">{ligne.nomCommerce || "Sans nom"}</td>
                     <td className="py-2 text-ink">{montantOuTiret(ligne.ca)}</td>
                     <td className="py-2 text-ink">{ligne.nombreVentes}</td>
                   </tr>

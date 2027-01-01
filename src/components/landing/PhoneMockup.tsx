@@ -40,7 +40,7 @@ export default function PhoneMockup() {
             </div>
             <div className="rounded-xl bg-card px-3 py-2.5">
               <div className="text-[9px] tracking-[0.05em] text-ink-muted uppercase">
-                Créances
+                Crédits
               </div>
               <div className="font-jetbrains mt-0.5 text-sm font-bold">0 F</div>
             </div>

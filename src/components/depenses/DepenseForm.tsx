@@ -1,5 +1,6 @@
 "use client";
 
+import { useMoyens } from "@/components/parametres/MoyensProvider";
 import { useState, type FormEvent } from "react";
 import {
   createDepense,
@@ -23,13 +24,6 @@ const SOURCES: { value: NonNullable<DepenseFormInput["source"]>; label: string }
   { value: "poche", label: "Ma Poche" },
 ];
 
-const MODES_PAIEMENT = [
-  { value: "especes", label: "Espèces" },
-  { value: "mobile_money", label: "Mobile money" },
-  { value: "virement", label: "Virement" },
-  { value: "autre", label: "Autre" },
-];
-
 export default function DepenseForm({
   depense,
   fournisseurs,
@@ -43,6 +37,7 @@ export default function DepenseForm({
     depense?.source ?? "caisse",
   );
   const [modePaiement, setModePaiement] = useState(depense?.mode_paiement ?? "especes");
+  const moyens = useMoyens(depense?.mode_paiement);
   const [fournisseurId, setFournisseurId] = useState(depense?.fournisseur_id ?? "");
   const [dateDepense, setDateDepense] = useState(
     depense?.date_depense ?? new Date().toISOString().slice(0, 10),
@@ -137,7 +132,7 @@ export default function DepenseForm({
             onChange={(event) => setModePaiement(event.target.value)}
             className={CHAMP}
           >
-            {MODES_PAIEMENT.map((mode) => (
+            {moyens.map((mode) => (
               <option key={mode.value} value={mode.value}>
                 {mode.label}
               </option>

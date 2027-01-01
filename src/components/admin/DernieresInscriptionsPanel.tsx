@@ -12,7 +12,7 @@ export default function DernieresInscriptionsPanel({
         <span className="text-[10.5px] font-bold tracking-wide text-ink-muted uppercase">
           Dernières inscriptions
         </span>
-        <Link href="/admin/dashboard" className="text-[12.5px] font-bold text-accent-dark">
+        <Link href="/admin/dashboard" className="lien-tactile text-[12.5px] font-bold text-accent-dark">
           Boutiques →
         </Link>
       </div>

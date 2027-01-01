@@ -1,28 +1,26 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useMoyens } from "@/components/parametres/MoyensProvider";
+import { useRef, useState, type FormEvent } from "react";
 import { createVente, updateVente, type VenteFormInput } from "@/lib/ventes/queries";
 import NumberField from "@/components/ui/NumberField";
 import AjoutClientRapide from "./AjoutClientRapide";
-import type { Client, Stock, Vente } from "@/types/database";
+import type { Client, Pack, Stock, VenteAvecLignes } from "@/types/database";
+import { ajouterPack, ajouterProduit, depassements, estUnPack, lignesDeVente, sousTotal, type LignePanier } from "@/lib/ventes/panier";
 import ProduitPicker from "@/components/ventes/ProduitPicker";
 
 type VenteFormProps = {
-  vente?: Vente;
+  // Faux : la base refuse une vente qui dépasse le stock.
+  venteHorsStock?: boolean;
+  vente?: VenteAvecLignes;
   produits: Stock[];
+  packs?: Pack[];
   clients: Client[];
-  onSuccess: (venteEnregistree: Vente) => void;
+  onSuccess: (venteEnregistree: VenteAvecLignes) => void;
   onCancel: () => void;
 };
 
 const CHAMP = "rounded-xl border border-line bg-card px-3 py-2 text-ink";
-
-const MODES_PAIEMENT = [
-  { value: "especes", label: "Espèces" },
-  { value: "mobile_money", label: "Mobile money" },
-  { value: "virement", label: "Virement" },
-  { value: "autre", label: "Autre" },
-] as const;
 
 const STATUTS: { value: NonNullable<VenteFormInput["statut"]>; label: string }[] = [
   { value: "paye", label: "Payé" },
@@ -39,14 +37,18 @@ const STATUT_BADGE: Record<string, string> = {
 export default function VenteForm({
   vente,
   produits,
+  packs = [],
   clients,
+  venteHorsStock = false,
   onSuccess,
   onCancel,
 }: VenteFormProps) {
-  const [produitId, setProduitId] = useState(vente?.produit_id ?? "");
-  const [description, setDescription] = useState(vente?.description ?? "");
-  const [quantite, setQuantite] = useState(vente?.quantite ?? 1);
-  const [prixUnitaire, setPrixUnitaire] = useState(vente?.prix_unitaire ?? 0);
+  const lignesInitiales = vente ? lignesDeVente(vente) : [];
+  // `cle` suit la ligne à l'écran : sans elle, retirer une ligne mélange les champs.
+  const [lignes, setLignes] = useState<(LignePanier & { cle: number })[]>(() =>
+    lignesInitiales.map((ligne, cle) => ({ ...ligne, cle })),
+  );
+  const prochaineCle = useRef(lignesInitiales.length);
   const [remise, setRemise] = useState(vente?.remise ?? 0);
   const [statut, setStatut] = useState<NonNullable<VenteFormInput["statut"]>>(
     vente?.statut ?? "paye",
@@ -55,6 +57,7 @@ export default function VenteForm({
   const [modePaiement, setModePaiement] = useState<
     NonNullable<VenteFormInput["mode_paiement"]>
   >(vente?.mode_paiement ?? "especes");
+  const moyens = useMoyens(vente?.mode_paiement);
   const [dateVente, setDateVente] = useState(
     vente?.date_vente ?? new Date().toISOString().slice(0, 10),
   );
@@ -64,15 +67,33 @@ export default function VenteForm({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const montantTotal = Math.max(0, quantite * prixUnitaire - remise);
+  const montantTotal = Math.max(0, sousTotal(lignes) - remise);
+  const manquants = depassements(lignes, produits, lignesInitiales);
+  const auPanier = new Map<string, number>();
+  for (const ligne of lignes) {
+    const id = ligne.produit_id ?? ligne.pack_id;
+    if (id) auPanier.set(id, (auPanier.get(id) ?? 0) + ligne.quantite);
+  }
 
-  function handleProduitChange(id: string) {
-    setProduitId(id);
-    const produit = produits.find((item) => item.id === id);
-    if (produit) {
-      setDescription(produit.nom_article);
-      if (produit.prix_vente != null) setPrixUnitaire(produit.prix_vente);
-    }
+  function handleAjouter(produit: Stock | null) {
+    const cle = prochaineCle.current++;
+    setLignes((actuelles) =>
+      (ajouterProduit(actuelles, produit) as (LignePanier & { cle?: number })[]).map((l) => ({
+        ...l,
+        cle: l.cle ?? cle,
+      })),
+    );
+  }
+
+  function handleAjouterPack(pack: Pack) {
+    const cle = prochaineCle.current++;
+    setLignes((actuelles) =>
+      (ajouterPack(actuelles, pack) as (LignePanier & { cle?: number })[]).map((l) => ({ ...l, cle: l.cle ?? cle })),
+    );
+  }
+
+  function modifierLigne(cle: number, champs: Partial<LignePanier>) {
+    setLignes((actuelles) => actuelles.map((l) => (l.cle === cle ? { ...l, ...champs } : l)));
   }
 
   function handleClientCreated(client: Client) {
@@ -86,18 +107,18 @@ export default function VenteForm({
     setError(null);
     setLoading(true);
 
-    const montantEncaisseFinal =
-      statut === "credit" ? montantEncaisse : statut === "paye" ? montantTotal : 0;
-
     const input: VenteFormInput = {
-      produit_id: produitId || null,
-      description,
-      quantite,
-      prix_unitaire: prixUnitaire,
+      lignes: lignes.map(({ id, pack_id, produit_id, description, quantite, prix_unitaire }) => ({
+        id,
+        pack_id,
+        produit_id,
+        description,
+        quantite,
+        prix_unitaire,
+      })),
       remise,
-      montant_total: montantTotal,
       statut,
-      montant_encaisse: montantEncaisseFinal,
+      montant_encaisse: montantEncaisse,
       mode_paiement: modePaiement,
       date_vente: dateVente,
       client_id: clientId || null,
@@ -120,20 +141,102 @@ export default function VenteForm({
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1 text-sm text-ink-muted">
-        Produit (facultatif — vente hors catalogue sinon)
-        <ProduitPicker produits={produits} valeur={produitId} onChange={handleProduitChange} />
+        Touchez les produits vendus
+        <ProduitPicker produits={produits} packs={packs} onAjouterPack={handleAjouterPack} auPanier={auPanier} onAjouter={handleAjouter} />
       </div>
 
-      <label className="flex flex-col gap-1 text-sm text-ink-muted">
-        Description
-        <input
-          type="text"
-          required
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          className={CHAMP}
-        />
-      </label>
+      {lignes.length === 0 ? (
+        <p className="text-sm text-ink-muted">Le panier est vide.</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {lignes.map((ligne) => (
+            <li key={ligne.cle} className="flex flex-col gap-2 rounded-xl border border-line p-2">
+              <div className="flex items-center gap-2">
+                {ligne.produit_id || estUnPack(ligne) ? (
+                  <span className="min-w-0 flex-1 font-medium text-ink">{ligne.description}</span>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={ligne.description}
+                    onChange={(event) => modifierLigne(ligne.cle, { description: event.target.value })}
+                    placeholder="Nom de l'article"
+                    className={`min-w-0 flex-1 ${CHAMP}`}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLignes((actuelles) => actuelles.filter((l) => l.cle !== ligne.cle))}
+                  className="h-12 w-12 shrink-0 rounded-xl bg-secondary text-lg text-status-impaye"
+                  aria-label={`Retirer ${ligne.description || "l'article"}`}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  Quantité
+                  <span className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => modifierLigne(ligne.cle, { quantite: Math.max(1, ligne.quantite - 1) })}
+                      className="h-12 w-10 shrink-0 rounded-xl bg-secondary text-lg text-ink"
+                      aria-label="Un de moins"
+                    >
+                      −
+                    </button>
+                    <NumberField
+                      min={0}
+                      required
+                      value={ligne.quantite}
+                      onChange={(quantite) => modifierLigne(ligne.cle, { quantite })}
+                      className={`w-full min-w-0 text-center ${CHAMP}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => modifierLigne(ligne.cle, { quantite: ligne.quantite + 1 })}
+                      className="h-12 w-10 shrink-0 rounded-xl bg-secondary text-lg text-ink"
+                      aria-label="Un de plus"
+                    >
+                      +
+                    </button>
+                  </span>
+                </label>
+                <label className="flex flex-col gap-1">
+                  Prix unitaire
+                  <NumberField
+                    min={0}
+                    required
+                    value={ligne.prix_unitaire}
+                    onChange={(prix_unitaire) => modifierLigne(ligne.cle, { prix_unitaire })}
+                    className={`w-full ${CHAMP}`}
+                  />
+                </label>
+              </div>
+              <p className="text-right font-medium text-ink">
+                {(ligne.quantite * ligne.prix_unitaire).toLocaleString("fr-FR")} FCFA
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {manquants.length > 0 && (
+        <p role="status" className="text-sm text-status-impaye">
+          Stock insuffisant : {manquants.join(", ")}.{" "}
+          {venteHorsStock ? "La vente reste possible." : "La vente hors stock est désactivée dans vos paramètres."}
+        </p>
+      )}
+
+      <div className="flex items-end justify-between gap-3">
+        <p className="text-sm text-ink-muted">
+          Sous-total : {sousTotal(lignes).toLocaleString("fr-FR")} FCFA
+        </p>
+        <label className="flex w-32 flex-col gap-1 text-sm text-ink-muted">
+          Remise
+          <NumberField min={0} value={remise} onChange={setRemise} className={`w-full ${CHAMP}`} />
+        </label>
+      </div>
 
       <div className="flex flex-col gap-1 text-sm text-ink-muted">
         <span>Client</span>
@@ -165,23 +268,6 @@ export default function VenteForm({
             onCancel={() => setAjoutClientOuvert(false)}
           />
         )}
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <label className="flex flex-col gap-1 text-sm text-ink-muted">
-          Quantité
-          <NumberField min={0} required value={quantite} onChange={setQuantite} className={CHAMP} />
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm text-ink-muted">
-          Prix unitaire
-          <NumberField min={0} required value={prixUnitaire} onChange={setPrixUnitaire} className={CHAMP} />
-        </label>
-
-        <label className="col-span-2 flex flex-col gap-1 text-sm text-ink-muted sm:col-span-1">
-          Remise
-          <NumberField min={0} value={remise} onChange={setRemise} className={CHAMP} />
-        </label>
       </div>
 
       <div className="flex flex-col gap-1 text-sm text-ink-muted">
@@ -227,7 +313,7 @@ export default function VenteForm({
             }
             className={CHAMP}
           >
-            {MODES_PAIEMENT.map((mode) => (
+            {moyens.map((mode) => (
               <option key={mode.value} value={mode.value}>
                 {mode.label}
               </option>
@@ -263,10 +349,10 @@ export default function VenteForm({
       <div className="sticky bottom-0 -mx-6 flex flex-col gap-2 bg-card px-6 pt-3 pb-4">
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || lignes.length === 0}
           className="w-full rounded-xl bg-accent px-3 py-3 font-medium text-white disabled:opacity-50"
         >
-          {loading ? "Enregistrement..." : "Enregistrer la vente"}
+          {loading ? "Enregistrement..." : `Enregistrer la vente · ${montantTotal.toLocaleString("fr-FR")} F`}
         </button>
         <button
           type="button"

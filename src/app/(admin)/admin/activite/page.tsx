@@ -2,6 +2,9 @@ import Link from "next/link";
 import { Activity, Download, MoonStar, ShoppingCart, Users } from "lucide-react";
 import KpiCard from "@/components/admin/KpiCard";
 import Pagination from "@/components/admin/Pagination";
+import SeuilInactivite from "@/components/admin/SeuilInactivite";
+import { getJoursInactivite } from "@/lib/admin/inactivite";
+import { aPermission } from "@/lib/admin/permissions";
 import {
   FILTRES_ACTIVITE,
   dateCourte,
@@ -43,8 +46,10 @@ export default async function AdminActivitePage({
   const q = params.q?.trim() || undefined;
   const page = Math.max(1, Number(params.page) || 1);
 
-  const [compteurs, { lignes, total, autorise }] = await Promise.all([
+  const [compteurs, jours_inactivite, gereEquipe, { lignes, total, autorise }] = await Promise.all([
     getCompteursActivite(),
+    getJoursInactivite(),
+    aPermission("equipe.gerer"),
     listActivite({ filtre, recherche: q, limite: PAR_PAGE, decalage: (page - 1) * PAR_PAGE }),
   ]);
   const totalPages = Math.max(1, Math.ceil(total / PAR_PAGE));
@@ -60,16 +65,18 @@ export default async function AdminActivitePage({
       <div>
         <h1 className="text-2xl font-semibold text-ink">Suivi d&apos;activité</h1>
         <p className="mt-1 text-sm text-ink-muted">
-          Inactif = aucune vente, dépense ni mouvement de caisse depuis 14 jours.
+          Inactif = aucune vente, dépense ni mouvement de caisse depuis {jours_inactivite} jour{jours_inactivite > 1 ? "s" : ""}.
         </p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard label="Commerçants" value={String(compteurs.total)} Icone={Users} fondIcone="bg-secondary" couleurIcone="text-ink" />
         <KpiCard label="Actifs" value={String(compteurs.actifs)} Icone={Activity} fondIcone="bg-status-paye-bg" couleurIcone="text-status-paye" />
-        <KpiCard label="Inactifs (14 j)" value={String(compteurs.inactifs)} Icone={MoonStar} fondIcone="bg-status-impaye-bg" couleurIcone="text-status-impaye" />
+        <KpiCard label={`Inactifs (${jours_inactivite} j)`} value={String(compteurs.inactifs)} Icone={MoonStar} fondIcone="bg-status-impaye-bg" couleurIcone="text-status-impaye" />
         <KpiCard label="Jamais de vente" value={String(compteurs.jamais_vendu)} Icone={ShoppingCart} fondIcone="bg-status-credit-bg" couleurIcone="text-status-credit" />
       </div>
+
+      {gereEquipe && <SeuilInactivite jours={jours_inactivite} />}
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
         <nav aria-label="Filtrer" className="flex flex-wrap gap-2">
@@ -105,7 +112,13 @@ export default async function AdminActivitePage({
               href={lien(filtre, q, 1, "/admin/activite/export")}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white"
             >
-              <Download className="h-4 w-4" /> Exporter (CSV / Excel)
+              <Download className="h-4 w-4" /> CSV
+            </a>
+            <a
+              href={`${lien(filtre, q, 1, "/admin/activite/export")}${q || filtre !== "inactifs" ? "&" : "?"}format=xlsx`}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white"
+            >
+              <Download className="h-4 w-4" /> Excel
             </a>
           </>
         )}
@@ -141,9 +154,10 @@ export default async function AdminActivitePage({
                   <tr key={l.id} className="border-b border-line last:border-0">
                     <td className="px-4 py-3">
                       <Link href={`/admin/commercants/${l.id}`} className="font-medium text-ink hover:text-accent">
-                        {l.nom_commerce}
+                        {l.nom_commerce || "Sans nom"}
                       </Link>
                       {!l.compte_actif && <span className="ml-2 text-xs text-ink-muted">(compte désactivé)</span>}
+                      {l.nom_commercant && <div className="text-xs text-ink-muted">{l.nom_commercant}</div>}
                     </td>
                     <td className="px-4 py-3 text-ink-muted">
                       <div>{l.email ?? "—"}</div>

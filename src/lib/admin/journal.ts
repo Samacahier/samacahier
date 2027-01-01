@@ -14,6 +14,7 @@ export const LIBELLES_ACTION: Record<string, string> = {
   refus_permission: "Action refusée",
   maintenance_activee: "Maintenance activée",
   maintenance_desactivee: "Maintenance désactivée",
+  reglage_inactivite: "Durée d'inactivité modifiée",
   suppression_compte: "Compte supprimé par le commerçant",
   reinitialisation_mot_de_passe: "Mot de passe réinitialisé",
   correction_infos: "Correction d'infos",

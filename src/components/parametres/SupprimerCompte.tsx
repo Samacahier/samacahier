@@ -40,7 +40,7 @@ export default function SupprimerCompte() {
     <div className="rounded-2xl border-2 border-status-impaye bg-status-impaye-bg p-4">
       <h2 className="mb-1 font-semibold text-status-impaye">Supprimer mon compte</h2>
       <p className="mb-3 text-sm text-status-impaye">
-        Action irréversible. Toutes vos données (ventes, dépenses, stock, créances, caisse)
+        Action irréversible. Toutes vos données (ventes, dépenses, stock, crédits, caisse)
         seront définitivement supprimées, sans possibilité de récupération.
       </p>
 

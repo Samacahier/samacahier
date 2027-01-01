@@ -2,6 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Database } from "@/types/database";
 import { estMembreEquipe } from "@/lib/admin/equipe";
+import { lireBoutique } from "@/lib/equipe/boutique";
+import { cheminAutorise } from "@/lib/equipe/droits";
 
 const COMMERCANT_PATHS = [
   "/dashboard",
@@ -12,8 +14,10 @@ const COMMERCANT_PATHS = [
   "/rapports",
   "/clients",
   "/fournisseurs",
+  "/documents",
   "/profil",
   "/parametres",
+  "/equipe",
 ];
 
 export async function proxy(request: NextRequest) {
@@ -54,6 +58,7 @@ export async function proxy(request: NextRequest) {
     pathname === "/admin" ||
     pathname.startsWith("/admin/") ||
     pathname === "/maintenance" ||
+    pathname === "/confidentialite" ||
     pathname === "/icon" ||
     pathname === "/opengraph-image";
 
@@ -92,11 +97,16 @@ export async function proxy(request: NextRequest) {
     }
   } else if (isCommercantRoute && !user) {
     return NextResponse.redirect(new URL("/login", request.url));
-  } else if (isCommercantRoute && user && !(await estCommercantActif(supabase, user.id))) {
-    // Compte désactivé par l'admin (audit 2026-11-08) : avant, seul le
-    // formulaire de connexion le vérifiait, dans le navigateur. Une session
-    // déjà ouverte ou obtenue directement auprès de Supabase gardait l'accès.
-    return NextResponse.redirect(new URL("/login?compte=desactive", request.url));
+  } else if (isCommercantRoute && user) {
+    const boutique = await lireBoutique(supabase, user);
+    // Compte désactivé par l'admin, ou accès coupé par le patron : une session
+    // déjà ouverte ne doit pas rester utilisable.
+    if (!boutique.actif || !(await estCommercantActif(supabase, boutique.id))) {
+      return NextResponse.redirect(new URL("/login?compte=desactive", request.url));
+    }
+    if (!cheminAutorise(pathname, boutique)) {
+      return NextResponse.redirect(new URL("/dashboard", request.url));
+    }
   }
 
   return response;
@@ -154,6 +164,6 @@ async function lireMaintenanceActive(supabase: ClientProxy): Promise<boolean> {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.webmanifest|hors-ligne.html|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

@@ -20,7 +20,7 @@ const FEATURES = [
   },
   {
     num: "04",
-    titre: "Créances",
+    titre: "Crédits",
     texte: "Qui vous doit quoi, et depuis quand.",
   },
   {

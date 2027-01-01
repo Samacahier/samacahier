@@ -60,7 +60,7 @@ export default function FournisseurList({ fournisseurs }: FournisseurListProps) 
                 <div key={fournisseur.id} className="rounded-2xl bg-card p-4">
                   <p className="font-medium text-ink">{fournisseur.nom}</p>
                   <p className="text-sm text-ink-muted">{fournisseur.contact ?? "—"}</p>
-                  <div className="mt-3 flex gap-3 border-t border-line pt-3 text-sm">
+                  <div className="mt-2 flex gap-3 border-t border-line text-sm">
                     <button
                       type="button"
                       onClick={() => setEditingId(fournisseur.id)}

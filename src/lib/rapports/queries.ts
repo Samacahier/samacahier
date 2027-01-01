@@ -2,36 +2,45 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { lireTout } from "@/lib/utils/lire-tout";
+import { calculerMarge, type Marge } from "@/lib/rapports/marge";
+import {
+  chargesExploitation,
+  depensesParCategorie,
+  encaisse,
+  mouvementsPersonnels,
+  parStatut,
+  soldeCaisse,
+  ventesDansLeTemps,
+  type Barre,
+} from "@/lib/rapports/indicateurs";
 
-export type RapportPeriode = {
-  totalVentes: number;
-  totalDepenses: number;
-  soldeCaisse: number;
-  totalCreancesEnCours: number;
+export type Rapport = {
+  chiffreAffaires: number;
+  encaisse: number;
+  onMeDoit: number;
+  depenses: number;
+  caisse: number;
+  marge: Marge;
+  resultat: number;
+  personnel: ReturnType<typeof mouvementsPersonnels>;
+  ventesParStatut: ReturnType<typeof parStatut>;
+  ventesDansLeTemps: Barre[];
+  depensesParCategorie: Barre[];
 };
 
-// `debut`/`fin` sont des dates (YYYY-MM-DD) incluses côté utilisateur. Pour
-// les colonnes timestamptz (caisse, creances), on borne à `fin` + 1 jour afin
-// de couvrir toute la journée de fin.
-function lendemain(date: string): string {
-  const jour = new Date(`${date}T00:00:00Z`);
-  jour.setUTCDate(jour.getUTCDate() + 1);
-  return jour.toISOString().slice(0, 10);
-}
-
-export async function getRapportPeriode(
-  commercantId: string,
-  debut: string,
-  fin: string,
-): Promise<RapportPeriode> {
+// `debut`/`fin` : dates (AAAA-MM-JJ) incluses.
+export async function getRapport(commercantId: string, debut: string, fin: string): Promise<Rapport> {
   const supabase = await createClient();
-  const finLendemain = lendemain(fin);
+  const lendemain = new Date(`${fin}T00:00:00Z`);
+  lendemain.setUTCDate(lendemain.getUTCDate() + 1);
 
-  const [ventes, depenses, caisse, creances] = await Promise.all([
+  const [ventes, depenses, caisse, creances, produits, commercant] = await Promise.all([
     lireTout((d, f) =>
       supabase
         .from("ventes")
-        .select("montant_total")
+        .select(
+          "date_vente, montant_total, statut, remise, produit_id, quantite, prix_unitaire, couts_ventes(cout_unitaire), vente_lignes(produit_id, quantite, prix_unitaire, composants, couts_ventes(cout_unitaire))",
+        )
         .eq("commercant_id", commercantId)
         .gte("date_vente", debut)
         .lte("date_vente", fin)
@@ -41,20 +50,20 @@ export async function getRapportPeriode(
     lireTout((d, f) =>
       supabase
         .from("depenses")
-        .select("montant")
+        .select("montant, categorie")
         .eq("commercant_id", commercantId)
         .gte("date_depense", debut)
         .lte("date_depense", fin)
         .order("id")
         .range(d, f),
     ),
+    // Depuis le début : le solde de caisse en a besoin.
     lireTout((d, f) =>
       supabase
         .from("caisse")
-        .select("type_mouvement, montant")
+        .select("type_mouvement, type_poche, montant, motif, vente_id, date_mouvement")
         .eq("commercant_id", commercantId)
-        .gte("date_mouvement", debut)
-        .lt("date_mouvement", finLendemain)
+        .lt("date_mouvement", lendemain.toISOString().slice(0, 10))
         .order("id")
         .range(d, f),
     ),
@@ -64,181 +73,33 @@ export async function getRapportPeriode(
         .select("montant, montant_rembourse")
         .eq("commercant_id", commercantId)
         .neq("statut", "soldee")
-        .gte("created_at", debut)
-        .lt("created_at", finLendemain)
         .order("id")
         .range(d, f),
     ),
+    // Tout le catalogue plutôt qu'un filtre .in("id", [...]) : la liste
+    // d'identifiants dépassait la longueur maximale d'URL de l'API.
+    lireTout((d, f) =>
+      supabase.from("stocks").select("id, prix_achat").eq("commercant_id", commercantId).order("id").range(d, f),
+    ),
+    supabase.from("commercants").select("solde_initial_caisse").eq("id", commercantId).single(),
   ]);
 
-  const totalVentes = (ventes.data ?? []).reduce(
-    (somme, vente) => somme + vente.montant_total,
-    0,
-  );
+  const erreur = ventes.error ?? depenses.error ?? caisse.error ?? creances.error ?? produits.error ?? commercant.error;
+  if (erreur) throw new Error(erreur.message);
 
-  const totalDepenses = (depenses.data ?? []).reduce(
-    (somme, depense) => somme + depense.montant,
-    0,
-  );
+  const marge = calculerMarge(ventes.data, new Map(produits.data.map((p) => [p.id, p.prix_achat])));
 
-  const soldeCaisse = (caisse.data ?? []).reduce(
-    (solde, mouvement) =>
-      solde + (mouvement.type_mouvement === "entree" ? mouvement.montant : -mouvement.montant),
-    0,
-  );
-
-  const totalCreancesEnCours = (creances.data ?? []).reduce(
-    (somme, creance) => somme + (creance.montant - creance.montant_rembourse),
-    0,
-  );
-
-  return { totalVentes, totalDepenses, soldeCaisse, totalCreancesEnCours };
-}
-
-export type VentesParStatut = Record<
-  "paye" | "credit" | "impaye",
-  { montant: number; nombre: number }
->;
-
-export async function getVentesParStatut(
-  commercantId: string,
-  debut: string,
-  fin: string,
-): Promise<VentesParStatut> {
-  const supabase = await createClient();
-  const { data } = await lireTout((d, f) =>
-    supabase
-      .from("ventes")
-      .select("statut, montant_total")
-      .eq("commercant_id", commercantId)
-      .gte("date_vente", debut)
-      .lte("date_vente", fin)
-      .order("id")
-      .range(d, f),
-  );
-
-  const resultat: VentesParStatut = {
-    paye: { montant: 0, nombre: 0 },
-    credit: { montant: 0, nombre: 0 },
-    impaye: { montant: 0, nombre: 0 },
+  return {
+    chiffreAffaires: ventes.data.reduce((s, v) => s + v.montant_total, 0),
+    encaisse: encaisse(caisse.data, debut, fin),
+    onMeDoit: creances.data.reduce((s, c) => s + (c.montant - c.montant_rembourse), 0),
+    depenses: depenses.data.reduce((s, d) => s + d.montant, 0),
+    caisse: soldeCaisse(caisse.data, commercant.data?.solde_initial_caisse ?? 0, fin),
+    marge,
+    resultat: marge.marge - chargesExploitation(depenses.data),
+    personnel: mouvementsPersonnels(caisse.data, debut, fin),
+    ventesParStatut: parStatut(ventes.data),
+    ventesDansLeTemps: ventesDansLeTemps(ventes.data),
+    depensesParCategorie: depensesParCategorie(depenses.data),
   };
-
-  for (const vente of data ?? []) {
-    resultat[vente.statut].montant += vente.montant_total;
-    resultat[vente.statut].nombre += 1;
-  }
-
-  return resultat;
-}
-
-// Marge brute : somme de (prix_vente - prix_achat) * quantité, sur les
-// ventes payées de la période, liées à un produit du catalogue (une vente
-// hors catalogue n'a pas de coût d'achat connu, donc pas de marge calculable).
-export async function getMargeBrute(
-  commercantId: string,
-  debut: string,
-  fin: string,
-): Promise<number> {
-  const supabase = await createClient();
-  const { data: ventes } = await lireTout((d, f) =>
-    supabase
-      .from("ventes")
-      .select("produit_id, quantite")
-      .eq("commercant_id", commercantId)
-      .eq("statut", "paye")
-      .not("produit_id", "is", null)
-      .gte("date_vente", debut)
-      .lte("date_vente", fin)
-      .order("id")
-      .range(d, f),
-  );
-
-  if (ventes.length === 0) return 0;
-
-  // Tout le catalogue du commerçant plutôt qu'un filtre .in("id", [...]) :
-  // avec des centaines de produits, la liste d'identifiants dépassait la
-  // longueur maximale d'URL de l'API et la marge tombait silencieusement à 0.
-  const { data: produits } = await lireTout((d, f) =>
-    supabase
-      .from("stocks")
-      .select("id, prix_achat, prix_vente")
-      .eq("commercant_id", commercantId)
-      .order("id")
-      .range(d, f),
-  );
-
-  const margeParProduit = new Map(
-    (produits ?? []).map((produit) => [
-      produit.id,
-      (produit.prix_vente ?? 0) - (produit.prix_achat ?? 0),
-    ]),
-  );
-
-  return ventes.reduce(
-    (somme, vente) =>
-      somme + (margeParProduit.get(vente.produit_id as string) ?? 0) * vente.quantite,
-    0,
-  );
-}
-
-export type ApercuGlobal = {
-  chiffreAffaires: number;
-  totalDepenses: number;
-  totalCreancesEnCours: number;
-  margeBrute: number;
-};
-
-// Totaux "depuis le début" (non bornés dans le temps), à la différence du
-// reste du rapport qui respecte la période sélectionnée.
-export async function getApercuGlobal(commercantId: string): Promise<ApercuGlobal> {
-  const supabase = await createClient();
-
-  const [ventes, depenses, creances] = await Promise.all([
-    lireTout((d, f) =>
-      supabase
-        .from("ventes")
-        .select("montant_total")
-        .eq("commercant_id", commercantId)
-        .order("id")
-        .range(d, f),
-    ),
-    lireTout((d, f) =>
-      supabase
-        .from("depenses")
-        .select("montant")
-        .eq("commercant_id", commercantId)
-        .order("id")
-        .range(d, f),
-    ),
-    lireTout((d, f) =>
-      supabase
-        .from("creances")
-        .select("montant, montant_rembourse")
-        .eq("commercant_id", commercantId)
-        .neq("statut", "soldee")
-        .order("id")
-        .range(d, f),
-    ),
-  ]);
-
-  const chiffreAffaires = (ventes.data ?? []).reduce(
-    (somme, vente) => somme + vente.montant_total,
-    0,
-  );
-  const totalDepenses = (depenses.data ?? []).reduce(
-    (somme, depense) => somme + depense.montant,
-    0,
-  );
-  const totalCreancesEnCours = (creances.data ?? []).reduce(
-    (somme, creance) => somme + (creance.montant - creance.montant_rembourse),
-    0,
-  );
-
-  const margeBrute = await getMargeBrute(
-    commercantId,
-    "1970-01-01",
-    new Date().toISOString().slice(0, 10),
-  );
-
-  return { chiffreAffaires, totalDepenses, totalCreancesEnCours, margeBrute };
 }

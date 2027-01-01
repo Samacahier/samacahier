@@ -1,5 +1,6 @@
 "use client";
 
+import { dateFr } from "@/lib/utils/format";
 import { useState } from "react";
 import Modal from "@/components/ui/Modal";
 import DepenseForm from "./DepenseForm";
@@ -79,18 +80,18 @@ export default function DepenseList({ depenses, fournisseurs }: DepenseListProps
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <div>
                     <p className="font-medium text-ink">{depense.libelle}</p>
-                    <p className="text-sm text-ink-muted">{depense.date_depense}</p>
+                    <p className="text-sm text-ink-muted">{dateFr(depense.date_depense)}</p>
                   </div>
                   <span className="font-medium text-ink">
                     {depense.montant.toLocaleString("fr-FR")} FCFA
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-muted">
-                  <span>{depense.categorie ?? "—"}</span>
+                  {depense.categorie && <span>{depense.categorie}</span>}
                   <span>{SOURCE_LABELS[depense.source]}</span>
-                  <span>{nomFournisseur(depense.fournisseur_id)}</span>
+                  {depense.fournisseur_id && <span>{nomFournisseur(depense.fournisseur_id)}</span>}
                 </div>
-                <div className="mt-3 flex gap-3 border-t border-line pt-3 text-sm">
+                <div className="mt-2 flex gap-3 border-t border-line text-sm">
                   <button
                     type="button"
                     onClick={() => setEditingId(depense.id)}
@@ -128,7 +129,7 @@ export default function DepenseList({ depenses, fournisseurs }: DepenseListProps
             <tbody>
               {depenses.map((depense) => (
                 <tr key={depense.id} className="group border-b border-line">
-                  <td className="py-2">{depense.date_depense}</td>
+                  <td className="py-2">{dateFr(depense.date_depense)}</td>
                   <td className="py-2">{depense.libelle}</td>
                   <td className="py-2">{depense.categorie ?? "—"}</td>
                   <td className="py-2">{SOURCE_LABELS[depense.source]}</td>

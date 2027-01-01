@@ -10,11 +10,15 @@ import {
   Package,
   Landmark,
   Users,
+  UsersRound,
+  FileText,
   Truck,
   BarChart3,
   MoreHorizontal,
   type LucideIcon,
 } from "lucide-react";
+import { useBoutique } from "@/components/equipe/DroitsProvider";
+import { cheminAutorise } from "@/lib/equipe/droits";
 
 const LIENS_PRINCIPAUX: { href: string; label: string; Icone: LucideIcon }[] = [
   { href: "/dashboard", label: "Accueil", Icone: Home },
@@ -26,12 +30,15 @@ const LIENS_PRINCIPAUX: { href: string; label: string; Icone: LucideIcon }[] = [
 const LIENS_PLUS: { href: string; label: string; Icone: LucideIcon }[] = [
   { href: "/caisse", label: "Trésorerie", Icone: Landmark },
   { href: "/clients", label: "Clients", Icone: Users },
+  { href: "/documents", label: "Devis et factures", Icone: FileText },
   { href: "/fournisseurs", label: "Fournisseurs", Icone: Truck },
   { href: "/rapports", label: "Rapports", Icone: BarChart3 },
+  { href: "/equipe", label: "Mon équipe", Icone: UsersRound },
 ];
 
 export default function BottomNav() {
   const pathname = usePathname();
+  const boutique = useBoutique();
   const [plusOuvert, setPlusOuvert] = useState(false);
 
   return (
@@ -46,7 +53,7 @@ export default function BottomNav() {
             onClick={(event) => event.stopPropagation()}
           >
             <ul className="flex flex-col gap-1">
-              {LIENS_PLUS.map((lien) => (
+              {LIENS_PLUS.filter((l) => cheminAutorise(l.href, boutique)).map((lien) => (
                 <li key={lien.href}>
                   <Link
                     href={lien.href}
@@ -64,7 +71,7 @@ export default function BottomNav() {
       )}
 
       <nav className="fixed inset-x-0 bottom-0 z-50 flex border-t border-line bg-card text-ink lg:hidden">
-        {LIENS_PRINCIPAUX.map((lien) => (
+        {LIENS_PRINCIPAUX.filter((l) => cheminAutorise(l.href, boutique)).map((lien) => (
           <Link
             key={lien.href}
             href={lien.href}

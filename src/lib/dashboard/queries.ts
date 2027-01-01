@@ -1,5 +1,7 @@
 "use server";
 
+import { enAlerte } from "@/lib/stocks/etat";
+import { encaisse } from "@/lib/rapports/indicateurs";
 import { createClient } from "@/lib/supabase/server";
 import { lireTout } from "@/lib/utils/lire-tout";
 
@@ -50,7 +52,7 @@ export async function getDashboardStats(
     lireTout((d, f) =>
       supabase
         .from("ventes")
-        .select("montant_total, montant_encaisse")
+        .select("montant_total")
         .eq("commercant_id", commercantId)
         .gte("date_vente", debut)
         .lt("date_vente", fin)
@@ -70,7 +72,7 @@ export async function getDashboardStats(
     lireTout((d, f) =>
       supabase
         .from("caisse")
-        .select("type_mouvement, montant, type_poche")
+        .select("type_mouvement, montant, type_poche, motif, vente_id, date_mouvement")
         .eq("commercant_id", commercantId)
         .order("id")
         .range(d, f),
@@ -86,7 +88,7 @@ export async function getDashboardStats(
     ),
     lireTout((d, f) =>
       supabase
-        .from("stocks")
+        .from("produits_boutique")
         .select("id, nom_article, quantite, seuil_alerte")
         .eq("commercant_id", commercantId)
         .order("id")
@@ -111,10 +113,9 @@ export async function getDashboardStats(
     0,
   );
   const totalVentesNombre = ventes.data?.length ?? 0;
-  const encaissements = (ventes.data ?? []).reduce(
-    (somme, vente) => somme + (vente.montant_encaisse ?? 0),
-    0,
-  );
+  // Même règle que les rapports : les remboursements de crédits comptent aussi.
+  const dernierJour = new Date(Date.parse(fin) - 86_400_000).toISOString().slice(0, 10);
+  const encaissements = encaisse(caisse.data ?? [], debut, dernierJour);
 
   const totalDepenses = (depenses.data ?? []).reduce(
     (somme, depense) => somme + depense.montant,
@@ -127,7 +128,7 @@ export async function getDashboardStats(
   );
 
   const produitsEnAlerte = (stocks.data ?? [])
-    .filter((stock) => stock.quantite <= stock.seuil_alerte)
+    .filter(enAlerte)
     .map((stock) => ({ id: stock.id, nomArticle: stock.nom_article }));
 
   const mouvementsPoche = (poche: "caisse" | "poche") =>

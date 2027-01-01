@@ -1,4 +1,6 @@
-import type { VentesParStatut } from "@/lib/rapports/queries";
+import type { Rapport } from "@/lib/rapports/queries";
+
+type VentesParStatut = Rapport["ventesParStatut"];
 
 type VentesParStatutSectionProps = {
   statuts: VentesParStatut;

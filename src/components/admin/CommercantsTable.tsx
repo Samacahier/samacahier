@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { BoutiqueListe } from "@/lib/dashboard/admin-queries";
-import { LIBELLES_STATUT, STATUTS_BOUTIQUE, type StatutBoutique } from "@/lib/admin/boutiques";
+import { libellesStatut, STATUTS_BOUTIQUE, type StatutBoutique } from "@/lib/admin/boutiques";
 import CommercantAvatar from "@/components/admin/CommercantAvatar";
 
 type CommercantsTableProps = {
   boutiques: BoutiqueListe[];
   recherche: string;
   statut: StatutBoutique;
+  jours: number;
 };
 
 const CHAMP = "rounded-xl border border-line bg-card px-3 py-2 text-ink";
@@ -43,7 +44,8 @@ function BadgeStatut({ boutique }: { boutique: BoutiqueListe }) {
 // Recherche et statut sont pilotés par l'URL (?q=&statut=) : filtre, tri par
 // dernière activité et pagination sont faits en base (admin_boutiques), donc
 // `boutiques` n'est déjà que la page courante du résultat filtré.
-export default function CommercantsTable({ boutiques, recherche, statut }: CommercantsTableProps) {
+export default function CommercantsTable({ boutiques, recherche, statut, jours }: CommercantsTableProps) {
+  const libelles = libellesStatut(jours);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -100,7 +102,7 @@ export default function CommercantsTable({ boutiques, recherche, statut }: Comme
         >
           {STATUTS_BOUTIQUE.map((s) => (
             <option key={s} value={s}>
-              {LIBELLES_STATUT[s]}
+              {libelles[s]}
             </option>
           ))}
         </select>
@@ -121,7 +123,7 @@ export default function CommercantsTable({ boutiques, recherche, statut }: Comme
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <CommercantAvatar logoUrl={null} nom={boutique.nom_commerce} />
-                    <span className="font-medium text-ink">{boutique.nom_commerce}</span>
+                    <span className="font-medium text-ink">{boutique.nom_commerce || "Sans nom"}</span>
                   </div>
                   <BadgeStatut boutique={boutique} />
                 </div>
@@ -160,7 +162,7 @@ export default function CommercantsTable({ boutiques, recherche, statut }: Comme
                         className="flex items-center gap-2.5 font-medium text-ink hover:text-accent-dark"
                       >
                         <CommercantAvatar logoUrl={null} nom={boutique.nom_commerce} />
-                        {boutique.nom_commerce}
+                        {boutique.nom_commerce || "Sans nom"}
                       </Link>
                     </td>
                     <td className="py-2 text-ink-muted">{boutique.telephone_pro ?? "—"}</td>

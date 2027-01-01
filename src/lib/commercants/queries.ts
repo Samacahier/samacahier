@@ -26,6 +26,11 @@ const CHAMPS_MODIFIABLES = [
   "adresse",
   "ville_region",
   "devise",
+  "solde_initial_caisse",
+  "solde_initial_poche",
+  "vente_hors_stock",
+  "delai_alerte_jours",
+  "moyens_paiement",
 ] as const;
 
 export type CommercantUpdateInput = Partial<

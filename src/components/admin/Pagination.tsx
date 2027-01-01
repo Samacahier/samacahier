@@ -48,7 +48,7 @@ export default function Pagination({ page, totalPages, makeHref }: PaginationPro
             key={p}
             href={makeHref(p)}
             aria-current={p === page ? "page" : undefined}
-            className={`min-w-[36px] rounded-lg px-3 py-1.5 text-center text-sm font-medium ${
+            className={`flex min-h-12 min-w-12 items-center justify-center rounded-lg px-3 lg:min-h-9 lg:min-w-9 text-sm font-medium ${
               p === page ? "bg-accent text-white" : "text-ink hover:bg-page"
             }`}
           >
@@ -75,14 +75,14 @@ function LienPage({
 }) {
   if (desactive) {
     return (
-      <span className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink-muted/50">
+      <span className="flex min-h-12 items-center rounded-lg px-3 text-sm lg:min-h-9 font-medium text-ink-muted/50">
         {children}
       </span>
     );
   }
 
   return (
-    <Link href={href} className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink hover:bg-page">
+    <Link href={href} className="flex min-h-12 items-center rounded-lg px-3 text-sm lg:min-h-9 font-medium text-ink hover:bg-page">
       {children}
     </Link>
   );

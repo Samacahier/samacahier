@@ -3,19 +3,21 @@
 import { useState } from "react";
 import PocheTresorerie from "./PocheTresorerie";
 import CreanceList from "@/components/creances/CreanceList";
-import type { Caisse, Creance, Commercant } from "@/types/database";
+import type { MouvementCaisseDetail } from "@/lib/caisse/queries";
+import type { Creance, Commercant, Client } from "@/types/database";
 
 type TresorerieTabsProps = {
   commercant: Commercant | null;
-  mouvements: Caisse[];
+  mouvements: MouvementCaisseDetail[];
   creances: Creance[];
+  clients: Client[];
 };
 
 // Emoji vérifiés sur tresorerie-desktop-mockup.html (corrigé par Rahime).
 const ONGLETS = [
   { valeur: "caisse", label: "💰 Ma Caisse" },
   { valeur: "poche", label: "👛 Ma Poche" },
-  { valeur: "creances", label: "👥 Créances" },
+  { valeur: "creances", label: "👥 On me doit" },
 ] as const;
 type Onglet = (typeof ONGLETS)[number]["valeur"];
 
@@ -32,7 +34,7 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
-      className={`px-3 py-2 text-base ${
+      className={`flex-1 whitespace-nowrap px-1 py-2 text-sm sm:flex-none sm:px-3 sm:text-base ${
         actif ? "border-b-2 border-accent font-bold text-accent" : "font-semibold text-ink-muted"
       }`}
     >
@@ -41,12 +43,13 @@ function TabButton({
   );
 }
 
-// Un seul jeu de 3 onglets indépendants (Ma Caisse / Ma Poche / Créances),
+// Un seul jeu de 3 onglets indépendants (Ma Caisse / Ma Poche / Crédits),
 // comportement identique desktop et mobile — plus de fusion "Poches".
 export default function TresorerieTabs({
   commercant,
   mouvements,
   creances,
+  clients,
 }: TresorerieTabsProps) {
   const [onglet, setOnglet] = useState<Onglet>("caisse");
   const devise = commercant?.devise ?? "FCFA";
@@ -87,7 +90,7 @@ export default function TresorerieTabs({
         />
       )}
 
-      {onglet === "creances" && <CreanceList creances={creances} />}
+      {onglet === "creances" && <CreanceList creances={creances} clients={clients} />}
     </div>
   );
 }

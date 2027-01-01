@@ -36,7 +36,7 @@ export default function SectionTable({ titre, colonnes, lignes }: SectionTablePr
 
           {/* Desktop (≥1024px) : table */}
           <div className="hidden overflow-x-auto rounded-2xl bg-card p-4 lg:block">
-            <table className="w-full text-left text-sm">
+            <table className="w-full text-left text-sm [&_td]:px-2 [&_th]:px-2">
               <thead>
                 <tr className="border-b border-line">
                   {colonnes.map((colonne) => (

@@ -8,6 +8,7 @@ import DernieresActionsPanel from "@/components/admin/DernieresActionsPanel";
 import AutoRefresh from "@/components/admin/AutoRefresh";
 import MaintenancePanel from "@/components/admin/MaintenancePanel";
 import { getEtatMaintenance } from "@/lib/admin/maintenance";
+import { getJoursInactivite } from "@/lib/admin/inactivite";
 import { aPermission } from "@/lib/admin/permissions";
 
 const NOMBRE_INSCRIPTIONS = 5;
@@ -29,10 +30,11 @@ export default async function AdminVueEnsemblePage() {
   if (!voitTableau) redirect("/admin");
   const voitJournal = voitJournalTout || voitJournalSiens;
 
-  const [kpis, inscriptions, maintenance] = await Promise.all([
+  const [kpis, inscriptions, maintenance, jours] = await Promise.all([
     getAdminKpis(),
     voitBoutiques ? listDernieresInscriptions(NOMBRE_INSCRIPTIONS) : Promise.resolve(null),
     getEtatMaintenance(),
+    getJoursInactivite(),
   ]);
 
   return (
@@ -60,7 +62,7 @@ export default async function AdminVueEnsemblePage() {
           couleurIcone="text-ink"
         />
         <KpiCard
-          label="Actives (14 j)"
+          label={`Actives (${jours} j)`}
           value={nombre(kpis.actives14j)}
           Icone={Activity}
           fondIcone="bg-status-paye-bg"

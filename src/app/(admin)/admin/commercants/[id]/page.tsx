@@ -70,7 +70,7 @@ export default async function CommercantDetailPage({
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8 lg:max-w-[1440px] lg:px-14 lg:py-12">
       <div className="flex flex-col gap-1">
-        <Link href="/admin/dashboard" className="text-sm text-ink-muted hover:text-accent-dark">
+        <Link href="/admin/dashboard" className="lien-tactile text-sm text-ink-muted hover:text-accent-dark">
           ← Toutes les boutiques
         </Link>
         <div className="flex flex-wrap items-center gap-3">

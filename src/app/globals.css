@@ -133,3 +133,35 @@ body {
 .feature-card:nth-child(4n + 4) {
   transition-delay: 0.24s;
 }
+
+/* Écrans tactiles : cibles d'au moins 48 px. */
+@media screen and (max-width: 1023px) {
+  button,
+  select,
+  input:not([type="checkbox"], [type="radio"], [type="hidden"]) {
+    min-height: 3rem;
+  }
+  a.rounded-xl,
+  a.rounded-full {
+    min-height: 3rem;
+    align-content: center;
+  }
+  a.underline {
+    display: inline-block;
+    min-height: 3rem;
+    align-content: center;
+  }
+  button.underline {
+    min-width: 3rem;
+  }
+}
+
+/* Liens isolés « retour » et « voir plus ». */
+@media screen and (max-width: 1023px) {
+  a.lien-tactile {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: 3rem;
+  }
+}

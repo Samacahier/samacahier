@@ -7,6 +7,7 @@ import PhotoProduitField, { type ChoixPhoto } from "@/components/stocks/PhotoPro
 import { createClient } from "@/lib/supabase/client";
 import { envoyerPhotoProduit, supprimerPhotoProduit } from "@/lib/utils/photo-produit";
 import type { Fournisseur, Stock } from "@/types/database";
+import { useBoutique } from "@/components/equipe/DroitsProvider";
 
 type StockFormProps = {
   stock?: Stock;
@@ -35,6 +36,7 @@ export default function StockForm({
   onSuccess,
   onCancel,
 }: StockFormProps) {
+  const boutique = useBoutique();
   const [nomArticle, setNomArticle] = useState(stock?.nom_article ?? "");
   const [categorie, setCategorie] = useState(stock?.categorie ?? "");
   const [unite, setUnite] = useState(stock?.unite ?? "unité");
@@ -67,7 +69,7 @@ export default function StockForm({
         setError("Session expirée. Reconnectez-vous.");
         return;
       }
-      const envoi = await envoyerPhotoProduit(supabase, user.id, choixPhoto.photo);
+      const envoi = await envoyerPhotoProduit(supabase, boutique.proprietaire ? user.id : boutique.id, choixPhoto.photo);
       if (envoi.error) {
         setLoading(false);
         setError(envoi.error);
@@ -83,7 +85,9 @@ export default function StockForm({
       unite,
       prix_achat: prixAchat || null,
       prix_vente: prixVente || null,
-      quantite,
+      // À la modification, la quantité ne change que par un mouvement : la
+      // réécrire ici effacerait une vente faite entre-temps.
+      ...(stock ? {} : { quantite }),
       seuil_alerte: seuilAlerte,
       fournisseur_id: fournisseurId || null,
       photo_url: photoUrl,
@@ -185,8 +189,9 @@ export default function StockForm({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm text-ink-muted">
-          Stock initial
-          <NumberField min={0} required value={quantite} onChange={setQuantite} className={CHAMP} />
+          {stock ? "En stock (à changer par « Recompter »)" : "Stock initial"}
+          <NumberField min={0} required value={quantite}
+            disabled={Boolean(stock)} onChange={setQuantite} className={CHAMP} />
         </label>
 
         <label className="flex flex-col gap-1 text-sm text-ink-muted">

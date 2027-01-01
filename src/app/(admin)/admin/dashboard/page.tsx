@@ -2,6 +2,7 @@ import { listBoutiquesPage } from "@/lib/dashboard/admin-queries";
 import { lireStatut, type StatutBoutique } from "@/lib/admin/boutiques";
 import { aPermission } from "@/lib/admin/permissions";
 import CommercantsTable from "@/components/admin/CommercantsTable";
+import { getJoursInactivite } from "@/lib/admin/inactivite";
 import Pagination from "@/components/admin/Pagination";
 import AutoRefresh from "@/components/admin/AutoRefresh";
 
@@ -59,7 +60,7 @@ export default async function AdminDashboardPage({
           active à la moins active.
         </p>
       </div>
-      <CommercantsTable boutiques={boutiques} recherche={params.q ?? ""} statut={statut} />
+      <CommercantsTable boutiques={boutiques} recherche={params.q ?? ""} statut={statut} jours={await getJoursInactivite()} />
       <Pagination page={page} totalPages={totalPages} makeHref={(p) => makeHref(params.q, statut, p)} />
     </main>
   );

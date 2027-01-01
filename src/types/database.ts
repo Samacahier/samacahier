@@ -4,12 +4,37 @@
 // avec les droits nécessaires.
 
 type Role = "commercant" | "admin";
-type ModePaiementVente = "especes" | "mobile_money" | "virement" | "autre";
+export type ModePaiementVente = string; // un des moyens connus, ou un nom ajouté par le commerçant
 type StatutVente = "paye" | "credit" | "impaye";
 type SourceDepense = "caisse" | "poche";
 type TypeMouvement = "entree" | "sortie";
 type TypePoche = "caisse" | "poche";
 type StatutCreance = "en_cours" | "soldee" | "en_retard";
+
+type DocumentRow = {
+  id: string;
+  commercant_id: string;
+  type: "devis" | "facture";
+  numero: string;
+  date_emission: string;
+  client_id: string | null;
+  client_nom: string;
+  client_telephone: string | null;
+  lignes: { produit_id?: string | null; pack_id?: string | null; description: string; quantite: number; prix_unitaire: number }[];
+  remise: number;
+  total: number;
+  validite_jours: number | null;
+  observations: string | null;
+  vente_id: string | null;
+  devis_id: string | null;
+  annulee: boolean;
+  created_at: string;
+};
+
+export type DocumentCommercial = DocumentRow;
+
+export type Composant = { produit_id: string; nom: string; quantite: number };
+export type Pack = { id: string; nom: string; prix: number; actif: boolean; composants: Composant[] };
 
 type CommercantRow = {
   id: string;
@@ -27,6 +52,9 @@ type CommercantRow = {
   devise: string;
   solde_initial_caisse: number;
   solde_initial_poche: number;
+  vente_hors_stock: boolean;
+  delai_alerte_jours: number;
+  moyens_paiement: string[];
   actif: boolean;
   admin_notifie: boolean;
 };
@@ -93,10 +121,109 @@ export type Database = {
           devise?: string;
           solde_initial_caisse?: number;
           solde_initial_poche?: number;
+          vente_hors_stock?: boolean;
+          delai_alerte_jours?: number;
+          moyens_paiement?: string[];
           actif?: boolean;
         };
         Update: Partial<Database["public"]["Tables"]["commercants"]["Insert"]>;
         Relationships: [];
+      };
+      mouvements_stock: {
+        Row: {
+          id: string;
+          commercant_id: string;
+          produit_id: string;
+          type: "reception" | "casse" | "perte" | "comptage";
+          quantite: number;
+          prix_achat: number | null;
+          groupe_id: string | null;
+          fournisseur_id: string | null;
+          observation: string | null;
+          created_at: string;
+        };
+        // Écrit par mouvementer_stock et par le mobile, jamais par le site directement.
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      equipe_boutique: {
+        Row: { user_id: string; commercant_id: string; nom: string; telephone: string; droits: string[]; actif: boolean; created_at: string };
+        Insert: { user_id: string; commercant_id: string; nom: string; telephone: string; droits?: string[] };
+        Update: { nom?: string; droits?: string[]; actif?: boolean };
+        Relationships: [];
+      };
+      journal_boutique: {
+        Row: { id: number; commercant_id: string; auteur_id: string | null; action: string; detail: string; created_at: string };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      packs: {
+        Row: { id: string; commercant_id: string; nom: string; prix: number; actif: boolean; created_at: string };
+        Insert: { nom: string; prix: number; actif?: boolean };
+        Update: { nom?: string; prix?: number; actif?: boolean };
+        Relationships: [];
+      };
+      pack_composants: {
+        Row: { pack_id: string; commercant_id: string; produit_id: string; quantite: number };
+        Insert: { pack_id: string; produit_id: string; quantite: number };
+        Update: { quantite?: number };
+        Relationships: [];
+      };
+      couts_ventes: {
+        Row: {
+          id: string;
+          commercant_id: string;
+          vente_id: string | null;
+          vente_ligne_id: string | null;
+          cout_unitaire: number;
+        };
+        // Rempli par la base à chaque vente ; l'application ne fait que lire.
+        Insert: never;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "couts_ventes_vente_id_fkey";
+            columns: ["vente_id"];
+            isOneToOne: true;
+            referencedRelation: "ventes";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "couts_ventes_vente_ligne_id_fkey";
+            columns: ["vente_ligne_id"];
+            isOneToOne: true;
+            referencedRelation: "vente_lignes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      vente_lignes: {
+        Row: {
+          pack_id: string | null;
+          composants: Composant[] | null;
+          id: string;
+          vente_id: string;
+          commercant_id: string;
+          produit_id: string | null;
+          description: string;
+          quantite: number;
+          prix_unitaire: number;
+          montant: number;
+          created_at: string;
+        };
+        Insert: Omit<Database["public"]["Tables"]["vente_lignes"]["Row"], "id" | "montant" | "created_at" | "pack_id" | "composants">;
+        Update: Partial<Database["public"]["Tables"]["vente_lignes"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "vente_lignes_vente_fk";
+            columns: ["vente_id", "commercant_id"];
+            isOneToOne: false;
+            referencedRelation: "ventes";
+            referencedColumns: ["id", "commercant_id"];
+          },
+        ];
       };
       ventes: {
         Row: {
@@ -172,6 +299,7 @@ export type Database = {
           nom_article: string;
           quantite: number;
           unite: string;
+          quantite_initiale: number | null;
           seuil_alerte: number;
           created_at: string;
           updated_at: string;
@@ -230,7 +358,15 @@ export type Database = {
           vente_id?: string | null;
         };
         Update: Partial<Database["public"]["Tables"]["creances"]["Insert"]>;
-        Relationships: [];
+        Relationships: [
+          {
+            foreignKeyName: "creances_vente_meme_commercant_fkey";
+            columns: ["vente_id"];
+            isOneToOne: true;
+            referencedRelation: "ventes";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       caisse: {
         Row: {
@@ -244,6 +380,8 @@ export type Database = {
           type_poche: TypePoche;
           vente_id: string | null;
           depense_id: string | null;
+          creance_id: string | null;
+          mode_paiement: ModePaiementVente | null;
         };
         Insert: {
           id?: string;
@@ -256,8 +394,50 @@ export type Database = {
           type_poche?: TypePoche;
           vente_id?: string | null;
           depense_id?: string | null;
+          mode_paiement?: ModePaiementVente | null;
         };
         Update: Partial<Database["public"]["Tables"]["caisse"]["Insert"]>;
+        Relationships: [
+          {
+            foreignKeyName: "caisse_vente_meme_commercant_fkey";
+            columns: ["vente_id"];
+            isOneToOne: false;
+            referencedRelation: "ventes";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "caisse_depense_meme_commercant_fkey";
+            columns: ["depense_id"];
+            isOneToOne: false;
+            referencedRelation: "depenses";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      clotures: {
+        Row: {
+          id: string;
+          commercant_id: string;
+          jour: string;
+          compte: number;
+          attendu: number;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          commercant_id: string;
+          jour: string;
+          compte: number;
+          attendu: number;
+          updated_at?: string;
+        };
+        Update: Partial<Database["public"]["Tables"]["clotures"]["Insert"]>;
+        Relationships: [];
+      };
+      documents: {
+        Row: DocumentRow;
+        Insert: Partial<DocumentRow>;
+        Update: Partial<DocumentRow>;
         Relationships: [];
       };
       clients: {
@@ -336,9 +516,11 @@ export type Database = {
           maintenance_message: string | null;
           updated_at: string;
           updated_by: string | null;
+          jours_inactivite: number;
         };
         Insert: {
           id?: number;
+          jours_inactivite?: number;
           maintenance_active?: boolean;
           maintenance_message?: string | null;
           updated_at?: string;
@@ -348,12 +530,62 @@ export type Database = {
         Relationships: [];
       };
     };
-    Views: { [_ in never]: never };
+    // Lecture des produits : prix d'achat vide sans le droit « stock » ou « rapports ».
+    Views: {
+      produits_boutique: {
+        Row: Database["public"]["Tables"]["stocks"]["Row"];
+        Relationships: [];
+      };
+      mouvements_boutique: {
+        Row: Database["public"]["Tables"]["mouvements_stock"]["Row"];
+        Relationships: [];
+      };
+    };
     // Voir migration 20261108120000_admin_kpis_et_ajuster_stock.
     Functions: {
       admin_kpis: {
         Args: Record<PropertyKey, never>;
         Returns: AdminKpisSql;
+      };
+      // Voir migration 20261230170000_seuil_inactivite.
+      admin_definir_inactivite: {
+        Args: { p_jours: number };
+        Returns: number;
+      };
+      // Voir migration 20261230150000_packs.
+      enregistrer_pack: {
+        Args: { p_pack: object; p_composants: object[]; p_pack_id: string | null };
+        Returns: Database["public"]["Tables"]["packs"]["Row"];
+      };
+      // Voir migration 20261230140000_documents.
+      creer_devis: { Args: { p_doc: object; p_lignes: object[] }; Returns: DocumentRow };
+      facturer_vente: { Args: { p_vente_id: string }; Returns: DocumentRow };
+      convertir_devis: { Args: { p_devis_id: string; p_paiement: object }; Returns: DocumentRow };
+      // Voir migration 20261230120000_encaisser_creance.
+      encaisser_creance: {
+        Args: { p_creance_id: string; p_montant: number; p_mode: string; p_date: string };
+        Returns: undefined;
+      };
+      // Voir migration 20261230110000_mouvements_stock_web.
+      mouvementer_stock: {
+        Args: {
+          p_produit_id: string;
+          p_type: string;
+          p_quantite: number;
+          p_prix_achat: number | null;
+          p_fournisseur_id: string | null;
+          p_observation: string | null;
+        };
+        Returns: number;
+      };
+      // Voir migration 20261230100000_enregistrer_vente.
+      enregistrer_vente: {
+        Args: { p_vente: Record<string, unknown>; p_lignes: Record<string, unknown>[]; p_vente_id: string | null };
+        Returns: Database["public"]["Tables"]["ventes"]["Row"];
+      };
+      supprimer_vente: {
+        Args: { p_vente_id: string };
+        Returns: undefined;
       };
       ajuster_stock_quantite: {
         Args: { p_produit_id: string; p_delta: number };
@@ -370,6 +602,10 @@ export type Database = {
         Returns: { mois: string; ca: number }[];
       };
       // Voir migration 20261203173636_admin_suivi_activite.
+      enregistrer_depense: {
+        Args: { p_depense: Record<string, unknown>; p_id?: string | null };
+        Returns: undefined;
+      };
       admin_activite_commercants: {
         Args: {
           p_filtre?: string;
@@ -485,6 +721,7 @@ export type ActiviteCommercantSql = {
   statut: "actif" | "inactif";
   compte_actif: boolean;
   total: number;
+  nom_commercant: string | null;
 };
 
 // Ligne renvoyée par public.admin_boutiques() : compteurs, aucun montant.
@@ -543,6 +780,11 @@ export type AdminKpisSql = {
 export type Profile = Database["public"]["Tables"]["profiles"]["Row"];
 export type Commercant = Database["public"]["Tables"]["commercants"]["Row"];
 export type Vente = Database["public"]["Tables"]["ventes"]["Row"];
+export type VenteLigne = Database["public"]["Tables"]["vente_lignes"]["Row"];
+export type VenteAvecLignes = Vente & {
+  vente_lignes: VenteLigne[];
+  creances?: Pick<Creance, "montant" | "montant_rembourse" | "statut"> | Pick<Creance, "montant" | "montant_rembourse" | "statut">[] | null;
+};
 export type Depense = Database["public"]["Tables"]["depenses"]["Row"];
 export type Stock = Database["public"]["Tables"]["stocks"]["Row"];
 export type Creance = Database["public"]["Tables"]["creances"]["Row"];

@@ -2,6 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { lireBoutique } from "@/lib/equipe/boutique";
+import { viderDossier } from "@/lib/commercants/vider-dossier";
 
 // Suppression de compte par le commerçant lui-même (Paramètres > zone de
 // danger). Cascade native vérifiée en base : auth.users -> profiles ->
@@ -28,7 +30,26 @@ export async function deleteMyAccount() {
   if (erreurEquipe) return { error: "Vérification du compte impossible. Réessayez." };
   if (membre) return { error: "Les comptes de l'équipe se suppriment par SQL." };
 
+  const boutique = await lireBoutique(supabase, user);
+  if (!boutique.proprietaire) return { error: "Demandez au propriétaire de la boutique de supprimer votre accès." };
+
+  const { data: employes, error: erreurEmployes } = await supabase
+    .from("equipe_boutique")
+    .select("user_id")
+    .eq("commercant_id", user.id);
+  if (erreurEmployes) return { error: "Vérification de l'équipe impossible. Réessayez." };
+
   const admin = createAdminClient();
+  // Les fichiers d'abord : une fois le compte supprimé, plus personne ne pourrait relancer.
+  for (const bucket of ["produits", "logos"]) {
+    if (!(await viderDossier(admin.storage.from(bucket), user.id))) {
+      return { error: "Impossible d'effacer vos photos. Le compte n'a pas été supprimé : réessayez." };
+    }
+  }
+  for (const employe of employes) {
+    const { error: erreurEmploye } = await admin.auth.admin.deleteUser(employe.user_id);
+    if (erreurEmploye) return { error: erreurEmploye.message };
+  }
   const { error } = await admin.auth.admin.deleteUser(user.id);
   if (error) return { error: error.message };
 

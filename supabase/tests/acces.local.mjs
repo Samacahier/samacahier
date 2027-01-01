@@ -1,6 +1,8 @@
 // Essai de la fonction « acces » contre la base Supabase LOCALE.
 // Prérequis : `npx supabase start` puis
-//   `npx supabase functions serve acces --env-file supabase/functions/.env`
+//   `npx supabase functions serve acces --env-file <fichier>`, le fichier contenant
+//   `ACCES_SEL_IP=<valeur quelconque>` et `ACCES_IP_SOURCE=xff-first` (sinon toutes les
+//   requêtes partagent l'IP de la passerelle locale et la limite par IP fait échouer l'essai).
 // Usage : node supabase/tests/acces.local.mjs
 // Refuse de s'exécuter sur autre chose que localhost : jamais en production.
 import { execFileSync } from "node:child_process";
@@ -25,6 +27,9 @@ const ENDPOINT = `${url}/functions/v1/acces`;
 
 // Une « adresse IP » propre à cette exécution : les essais ratés ne polluent pas les suivantes.
 const ipDuRun = `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
+// Un compte n'a qu'un téléphone : sauf mention contraire, chaque appel vient de celui-ci.
+const APPAREIL = "essai-telephone-principal";
+const AUTRE_APPAREIL = "essai-telephone-autre";
 async function appeler(corps, { jeton, ip = ipDuRun } = {}) {
   const r = await fetch(ENDPOINT, {
     method: "POST",
@@ -33,7 +38,7 @@ async function appeler(corps, { jeton, ip = ipDuRun } = {}) {
       "x-forwarded-for": ip,
       ...(jeton ? { Authorization: `Bearer ${jeton}` } : { Authorization: `Bearer ${statut.ANON_KEY}` }),
     },
-    body: JSON.stringify(corps),
+    body: JSON.stringify({ appareil_id: APPAREIL, ...corps }),
   });
   return { statut: r.status, corps: await r.json().catch(() => null) };
 }
@@ -95,6 +100,30 @@ try {
   verifier("connexion : ancien code refusé -> 401", r.statut === 401 && r.corps?.erreur === "incorrect", JSON.stringify(r));
   r = await appeler({ action: "connexion", telephone: tel, code: "9035" });
   verifier("connexion : nouveau code accepté", r.statut === 200, JSON.stringify(r).slice(0, 80));
+
+  // Un seul téléphone par compte
+  {
+    const telApp = numero();
+    let a = await appeler({ action: "inscription", telephone: telApp, code: "4821", ...profil, appareil_id: "" });
+    verifier("appareil : inscription sans téléphone -> 400", a.statut === 400 && a.corps?.erreur === "appareil_requis", JSON.stringify(a));
+    a = await appeler({ action: "inscription", telephone: telApp, code: "4821", ...profil });
+    const session = a.corps?.session;
+    const id = (await admin.auth.getUser(session?.access_token)).data?.user?.id;
+    if (id) comptes.push(id);
+    a = await appeler({ action: "connexion", telephone: telApp, code: "4821", appareil_id: AUTRE_APPAREIL });
+    verifier("appareil : bon code sur un autre téléphone -> 403", a.statut === 403 && a.corps?.erreur === "autre_appareil", JSON.stringify(a));
+    a = await appeler({ action: "delier", appareil_id: AUTRE_APPAREIL }, { jeton: session?.access_token });
+    verifier("appareil : un autre téléphone ne peut pas délier -> 403", a.statut === 403 && a.corps?.erreur === "autre_appareil", JSON.stringify(a));
+    a = await appeler({ action: "delier" }, { jeton: session?.access_token });
+    verifier("appareil : le téléphone lié se délie", a.statut === 200 && a.corps?.ok === true, JSON.stringify(a));
+    const ancienne = createClient(url, statut.ANON_KEY, { auth: { persistSession: false } });
+    const { error: coupee } = await ancienne.auth.refreshSession({ refresh_token: session?.refresh_token });
+    verifier("appareil : délier coupe les sessions", Boolean(coupee));
+    a = await appeler({ action: "connexion", telephone: telApp, code: "4821", appareil_id: AUTRE_APPAREIL });
+    verifier("appareil : le nouveau téléphone se connecte après déliement", a.statut === 200, JSON.stringify(a.corps?.erreur));
+    a = await appeler({ action: "connexion", telephone: telApp, code: "4821" });
+    verifier("appareil : l'ancien téléphone est alors refusé", a.statut === 403 && a.corps?.erreur === "autre_appareil", JSON.stringify(a.corps?.erreur));
+  }
 
   // Blocage après 5 erreurs
   const tel2 = numero();
@@ -220,6 +249,142 @@ try {
   verifier("ip-source : xff-last ignore le premier élément", choisirIp(h({ "x-forwarded-for": "6.6.6.6, 2.2.2.2" }), "xff-last") === "2.2.2.2");
   verifier("ip-source : xff-first (essai local)", choisirIp(h({ "x-forwarded-for": "6.6.6.6, 2.2.2.2" }), "xff-first") === "6.6.6.6");
   verifier("ip-source : x-real-ip en dernier recours", choisirIp(h({ "x-real-ip": "3.3.3.3" })) === "3.3.3.3");
+
+  // Site : code à usage unique donné au téléphone lié
+  {
+    const telWeb = numero();
+    let w = await appeler({ action: "inscription", telephone: telWeb, code: "4821", ...profil });
+    const jeton = w.corps?.session?.access_token;
+    const id = (await admin.auth.getUser(jeton)).data?.user?.id;
+    if (id) comptes.push(id);
+    w = await appeler({ action: "code-web", appareil_id: AUTRE_APPAREIL }, { jeton });
+    verifier("code-web : autre téléphone -> 403", w.statut === 403 && w.corps?.erreur === "autre_appareil", JSON.stringify(w));
+    w = await appeler({ action: "code-web" }, { jeton });
+    const codeWeb = w.corps?.code_web;
+    verifier("code-web : 8 chiffres", w.statut === 200 && /^\d{8}$/.test(codeWeb ?? ""), String(w.statut));
+    w = await appeler({ action: "connexion-web", telephone: telWeb, code: "4821" });
+    verifier("connexion-web : le code à 4 chiffres est refusé", w.statut === 401, JSON.stringify(w));
+    w = await appeler({ action: "connexion-web", telephone: telWeb, code: codeWeb });
+    const s = w.corps?.session?.access_token;
+    verifier("connexion-web : session du bon compte", (await admin.auth.getUser(s)).data?.user?.id === id, String(w.statut));
+    w = await appeler({ action: "connexion-web", telephone: telWeb, code: codeWeb });
+    verifier("connexion-web : une seule fois", w.statut === 401, JSON.stringify(w));
+    w = await appeler({ action: "connexion", telephone: telWeb, code: "4821" }, { ip: "10.254.254.9" });
+    verifier("le téléphone reste lié", w.statut === 200, String(w.statut));
+  }
+
+  // Suppression du compte par le propriétaire
+  {
+    const ipSup = `203.0.113.${randomInt(1, 255)}`;
+    const nouvelleBoutique = async () => {
+      const t = numero();
+      const a = await appeler({ action: "inscription", telephone: t, code: "4821", ...profil }, { ip: ipSup });
+      const jeton = a.corps?.session?.access_token;
+      const id = (await admin.auth.getUser(jeton)).data?.user?.id;
+      if (id) comptes.push(id);
+      return { id, jeton, tel: t };
+    };
+    const existe = async (id) => Boolean((await admin.auth.admin.getUserById(id)).data?.user);
+    const nouvelEmploye = async (boutiqueId) => {
+      const email = `employe-${randomBytes(4).toString("hex")}@test.local`;
+      const password = randomBytes(12).toString("hex");
+      const { data } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+      const id = data.user.id;
+      comptes.push(id);
+      const { error } = await admin.from("equipe_boutique").insert({ user_id: id, commercant_id: boutiqueId, nom: "Vendeur", telephone: numero() });
+      if (error) throw new Error(`employé : ${error.message}`);
+      const client = createClient(url, statut.ANON_KEY, { auth: { persistSession: false } });
+      await admin.from("appareils").insert({ commercant_id: id, appareil_id: APPAREIL });
+      const { data: s } = await client.auth.signInWithPassword({ email, password });
+      return { id, jeton: s.session?.access_token };
+    };
+
+    const a = await nouvelleBoutique();
+    let s = await appeler({ action: "supprimer", code: "4821" });
+    verifier("supprimer : sans session -> 401", s.statut === 401 && s.corps?.erreur === "non_connecte", JSON.stringify(s));
+    s = await appeler({ action: "supprimer", code: "4821", appareil_id: AUTRE_APPAREIL }, { jeton: a.jeton });
+    verifier("supprimer : autre téléphone -> 403", s.statut === 403 && s.corps?.erreur === "autre_appareil", JSON.stringify(s));
+    s = await appeler({ action: "supprimer", code: "0001" }, { jeton: a.jeton });
+    verifier("supprimer : code faux -> 401, le compte reste", s.statut === 401 && s.corps?.erreur === "incorrect" && (await existe(a.id)), JSON.stringify(s));
+    for (let i = 0; i < 4; i++) s = await appeler({ action: "supprimer", code: "0001" }, { jeton: a.jeton });
+    verifier("supprimer : 5e code faux -> encore incorrect", s.statut === 401 && s.corps?.erreur === "incorrect", JSON.stringify(s));
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: a.jeton });
+    verifier("supprimer : ensuite -> 429 bloque, même avec le bon code", s.statut === 429 && s.corps?.erreur === "bloque" && s.corps?.minutes === 15 && (await existe(a.id)), JSON.stringify(s));
+    for (let i = 0; i < 5; i++) s = await appeler({ action: "supprimer", code: "4821" }, { jeton: a.jeton });
+    verifier("supprimer : 11e essai dans l'heure -> 429 trop_de_demandes", s.statut === 429 && s.corps?.erreur === "trop_de_demandes", JSON.stringify(s));
+
+    const sansNumero = await nouvelleBoutique();
+    await admin.from("codes_acces").delete().eq("user_id", sansNumero.id);
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: sansNumero.jeton });
+    verifier("supprimer : compte sans numéro -> 403 numero_absent", s.statut === 403 && s.corps?.erreur === "numero_absent", JSON.stringify(s));
+
+    const ancienAdmin = await nouvelleBoutique();
+    await admin.from("profiles").update({ role: "admin" }).eq("id", ancienAdmin.id);
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: ancienAdmin.jeton });
+    verifier("supprimer : admin historique (profiles.role) -> 403", s.statut === 403 && s.corps?.erreur === "equipe" && (await existe(ancienAdmin.id)), JSON.stringify(s));
+
+    const sansTelephone = await nouvelleBoutique();
+    await admin.from("appareils").delete().eq("commercant_id", sansTelephone.id);
+    s = await appeler({ action: "supprimer", code: "0001" }, { jeton: sansTelephone.jeton });
+    const { data: liaisons } = await admin.from("appareils").select("appareil_id").eq("commercant_id", sansTelephone.id);
+    verifier("supprimer : sans téléphone lié, code faux -> 403 et rien n'est lié", s.statut === 403 && s.corps?.erreur === "autre_appareil" && liaisons?.length === 0, JSON.stringify([s, liaisons]));
+
+    const provisoire = await nouvelleBoutique();
+    await admin.from("codes_acces").update({ doit_changer: true }).eq("user_id", provisoire.id);
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: provisoire.jeton });
+    verifier("supprimer : code provisoire -> 401, le compte reste", s.statut === 401 && s.corps?.erreur === "incorrect" && (await existe(provisoire.id)), JSON.stringify(s));
+
+    const b = await nouvelleBoutique();
+    const employe = await nouvelEmploye(b.id);
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: employe.jeton });
+    verifier("supprimer : employé -> 403", s.statut === 403 && s.corps?.erreur === "employe" && (await existe(employe.id)), JSON.stringify(s));
+
+    const membre = await nouvelleBoutique();
+    await admin.from("equipe_admin").insert({ user_id: membre.id, role: "support" });
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: membre.jeton });
+    verifier("supprimer : équipe admin -> 403", s.statut === 403 && s.corps?.erreur === "equipe" && (await existe(membre.id)), JSON.stringify(s));
+
+    const { error: errStock } = await admin.from("stocks").insert({ commercant_id: b.id, nom_article: "Riz", code_produit: "ESSAI-1" });
+    // Vente facturée, ligne et crédit : les verrous sur ces tables ne doivent pas bloquer la cascade.
+    const inserer = async (table, ligne) => {
+      const { data, error } = await admin.from(table).insert({ commercant_id: b.id, ...ligne }).select("id").single();
+      if (error) throw new Error(`${table} : ${error.message}`);
+      return data.id;
+    };
+    const vente = await inserer("ventes", { description: "Riz", prix_unitaire: 500, montant_total: 500, statut: "credit" });
+    await inserer("vente_lignes", { vente_id: vente, description: "Riz", prix_unitaire: 500 });
+    await inserer("creances", { vente_id: vente, client_nom: "Client", montant: 500 });
+    await inserer("documents", { vente_id: vente, type: "facture", numero: "F-ESSAI", client_nom: "Client", lignes: [{ description: "Riz", quantite: 1, prix_unitaire: 500 }], total: 500 });
+    const image = new Blob(["essai"], { type: "image/png" });
+    // Plus d'un lot de 100, et un sous-dossier : tout doit partir.
+    const chemins = [
+      ["produits", `${b.id}/essai.jpg`],
+      ...Array.from({ length: 101 }, (_, i) => ["produits", `${b.id}/lot-${i}.png`]),
+      ["logos", `${b.id}/essai.png`],
+      ["logos", `${b.id}/anciens/essai.png`],
+    ];
+    const envois = await Promise.all(chemins.map(([seau, chemin]) => admin.storage.from(seau).upload(chemin, image)));
+    const restants = async () => {
+      let n = 0;
+      for (const seau of ["produits", "logos"]) n += (await admin.storage.from(seau).list(b.id)).data?.length ?? 1;
+      return n;
+    };
+    verifier("supprimer : boutique préparée (produit, photos, logo)", !errStock && envois.every((e) => !e.error), JSON.stringify(errStock ?? envois.find((e) => e.error)?.error));
+
+    s = await appeler({ action: "supprimer", code: "4821" }, { jeton: b.jeton });
+    verifier("supprimer : bon code -> ok", s.statut === 200 && s.corps?.ok === true, JSON.stringify(s));
+    verifier("supprimer : propriétaire et employé supprimés", !(await existe(b.id)) && !(await existe(employe.id)));
+    const { data: restesBoutique } = await admin.from("commercants").select("id").eq("id", b.id);
+    const { data: restesStock } = await admin.from("stocks").select("id").eq("commercant_id", b.id);
+    verifier("supprimer : boutique et stock effacés", restesBoutique?.length === 0 && restesStock?.length === 0, JSON.stringify([restesBoutique, restesStock]));
+    verifier("supprimer : photos et logos effacés", (await restants()) === 0, String(await restants()));
+    for (const table of ["ventes", "vente_lignes", "creances", "documents"]) {
+      const { data: restes, error } = await admin.from(table).select("id").eq("commercant_id", b.id);
+      verifier(`supprimer : ${table} effacés`, !error && restes.length === 0, JSON.stringify(restes ?? error));
+    }
+    const { data: journal } = await admin.from("admin_logs").select("action, resultat").eq("cible_id", b.id);
+    verifier("supprimer : suppression journalisée", journal?.some((l) => l.action === "suppression_compte" && l.resultat === "succes"), JSON.stringify(journal));
+  }
 
   // CORS
   const pre = await fetch(ENDPOINT, { method: "OPTIONS", headers: { Origin: "http://localhost:8081", "Access-Control-Request-Method": "POST" } });

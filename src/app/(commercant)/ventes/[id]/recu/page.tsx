@@ -17,14 +17,18 @@ export default async function RecuVentePage({ params }: RecuVentePageProps) {
   const commercant = await getCommercant(vente.commercant_id);
 
   let clientNom = "Client comptant";
+  let clientTelephone: string | null = null;
   if (vente.client_id) {
     const supabase = await createClient();
     const { data: client } = await supabase
       .from("clients")
-      .select("nom")
+      .select("nom, telephone")
       .eq("id", vente.client_id)
       .single();
-    if (client) clientNom = client.nom;
+    if (client) {
+      clientNom = client.nom;
+      clientTelephone = client.telephone;
+    }
   }
 
   return (
@@ -35,6 +39,7 @@ export default async function RecuVentePage({ params }: RecuVentePageProps) {
         adresse={commercant?.adresse ?? null}
         activite={commercant?.activite ?? null}
         clientNom={clientNom}
+        clientTelephone={clientTelephone}
         vente={vente}
       />
       <RecuPageActions />

@@ -76,9 +76,9 @@ export default function UtilisateursTable({
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <Link
                       href={`/admin/commercants/${compte.id}`}
-                      className="font-medium text-ink hover:text-accent-dark"
+                      className="lien-tactile font-medium text-ink hover:text-accent-dark"
                     >
-                      {compte.nom_commerce}
+                      {compte.nom_commerce || "Sans nom"}
                     </Link>
                     <span className="text-sm text-ink-muted">{compte.telephone_pro ?? "—"}</span>
                   </div>

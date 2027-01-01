@@ -157,6 +157,11 @@ export default function RegisterPage() {
           <Link href="/login" className="font-semibold text-accent-dark underline">
             Se connecter
           </Link>
+          <span className="mt-2 block text-xs">
+            <Link href="/confidentialite" className="underline">
+              Politique de confidentialité
+            </Link>
+          </span>
         </>
       }
     >

@@ -580,6 +580,8 @@ verifier("T3-M3 : aucune policy n'utilise is_admin", (await db.query(`select sch
 verifier("C1 : proteger_table_commerciale non exécutable (super admin)", await tenter(ANCIEN, `select public.proteger_table_commerciale('public.ventes')`), "42501");
 verifier("C1 : proteger_table_commerciale non exécutable (rôle anon)", await enAnon(`select public.proteger_table_commerciale('public.ventes')`), "42501");
 await db.exec(`
+  -- La migration 20261223100000 est désormais dans le dépôt : on repart de la forme testée ici.
+  drop table if exists public.mouvements_stock cascade;
   create table public.mouvements_stock (
     id uuid primary key default gen_random_uuid(),
     commercant_id uuid not null default auth.uid() references public.commercants (id) on delete cascade,

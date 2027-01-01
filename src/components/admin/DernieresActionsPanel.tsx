@@ -1,18 +1,8 @@
+import { LIBELLES_ACTION } from "@/lib/admin/journal";
 import Link from "next/link";
 import { listAdminLogsRecents } from "@/lib/admin/logs-queries";
 
 const NOMBRE_AFFICHE = 3;
-
-const LIBELLES_ACTION: Record<string, string> = {
-  activation: "Compte activé",
-  desactivation: "Compte désactivé",
-  reinitialisation_mot_de_passe: "Mot de passe réinitialisé",
-  maintenance_activee: "Maintenance activée",
-  maintenance_desactivee: "Maintenance désactivée",
-  correction_infos: "Infos corrigées",
-  reinitialisation_code: "Code de l'app réinitialisé",
-  liberation_numero: "Numéro libéré",
-};
 
 function formaterDateRelative(dateIso: string): string {
   const date = new Date(dateIso);
@@ -46,7 +36,7 @@ export default async function DernieresActionsPanel() {
         <span className="text-[10.5px] font-bold tracking-wide text-ink-muted uppercase">
           Dernières actions
         </span>
-        <Link href="/admin/journal" className="text-[12.5px] font-bold text-accent-dark">
+        <Link href="/admin/journal" className="lien-tactile text-[12.5px] font-bold text-accent-dark">
           Journal →
         </Link>
       </div>

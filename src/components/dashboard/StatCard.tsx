@@ -10,7 +10,7 @@ export default function StatCard({ label, value, hint }: StatCardProps) {
       <span className="text-xs font-medium tracking-wide text-ink-muted uppercase">
         {label}
       </span>
-      <span className="text-2xl font-semibold text-ink">{value}</span>
+      <span className="text-lg font-semibold whitespace-nowrap text-ink sm:text-2xl">{value}</span>
       {hint && <span className="text-xs text-ink-muted">{hint}</span>}
     </div>
   );

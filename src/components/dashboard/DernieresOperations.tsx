@@ -1,3 +1,4 @@
+import { dateFr } from "@/lib/utils/format";
 import Link from "next/link";
 import type { OperationRecente } from "@/lib/dashboard/queries";
 
@@ -77,7 +78,7 @@ export default function DernieresOperations({ operations }: DernieresOperationsP
                       </span>
                     </td>
                     <td className="px-4 py-3">{operation.description}</td>
-                    <td className="px-4 py-3 text-ink-muted">{operation.date}</td>
+                    <td className="px-4 py-3 text-ink-muted">{dateFr(operation.date)}</td>
                     <td className="px-4 py-3 font-medium text-ink">
                       {operation.montant.toLocaleString("fr-FR")}
                     </td>
